@@ -1,0 +1,134 @@
+# name: test/sql/create_pg/verified_unique_keys.test
+# description: Vertex-join elimination for vertex keys without a constraint that CREATE PROPERTY GRAPH found unique
+# group: [create_pg]
+
+# cwida/duckpgq-extension#365: tables loaded with CREATE TABLE AS have no PRIMARY KEY or UNIQUE constraint.
+
+require duckpgq
+
+load {TEST_DIR}/verified_unique_keys.db
+
+statement ok
+SET active_grammar_extensions = ['duckpgq'];
+
+# Tables loaded with CREATE TABLE AS have no constraints
+statement ok
+CREATE TABLE Person AS SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob'), (3, 'Carol'), (NULL, 'Nobody'), (NULL, 'Nemo')) t(id, name);
+
+statement ok
+CREATE TABLE knows AS SELECT * FROM (VALUES (1, 2), (1, 3), (2, 3)) t(src, dst);
+
+statement ok
+CREATE TABLE Flight AS SELECT * FROM (VALUES ('KL', 1), ('KL', 2), ('AF', 1)) t(carrier, number);
+
+statement ok
+CREATE TABLE booked AS SELECT * FROM (VALUES (1, 'KL', 2), (2, 'AF', 1), (3, 'KL', 2)) t(personId, carrier, number);
+
+statement ok
+CREATE PROPERTY GRAPH g
+VERTEX TABLES (Person, Flight)
+EDGE TABLES (
+    knows  SOURCE KEY (src) REFERENCES Person (id)
+           DESTINATION KEY (dst) REFERENCES Person (id),
+    booked SOURCE KEY (personId) REFERENCES Person (id)
+           DESTINATION KEY (carrier, number) REFERENCES Flight (carrier, number));
+
+query II
+SELECT table_name, verified_unique_keys FROM __duckpgq_internal WHERE property_graph = 'g' ORDER BY table_name;
+----
+Flight	[[carrier, number]]
+Person	[[id]]
+booked	NULL
+knows	NULL
+
+# The key is unique in the data (NULL keys are ignored), so Person is not joined
+query II
+EXPLAIN SELECT * FROM GRAPH_TABLE (g MATCH (a:Person)-[k:knows]->(b:Person) COLUMNS (a.id AS a, b.id AS b));
+----
+physical_plan	<!REGEX>:.*main\.Person.*
+
+query II
+SELECT * FROM GRAPH_TABLE (g MATCH (a:Person)-[k:knows]->(b:Person) COLUMNS (a.id AS a, b.id AS b)) ORDER BY ALL;
+----
+1	2
+1	3
+2	3
+
+# A composite key is verified as a whole
+query II
+EXPLAIN SELECT * FROM GRAPH_TABLE (g MATCH (p:Person)-[b:booked]->(f:Flight) COLUMNS (p.id, f.carrier));
+----
+physical_plan	<!REGEX>:.*main\.(Person|Flight).*
+
+query II
+SELECT * FROM GRAPH_TABLE (g MATCH (p:Person)-[b:booked]->(f:Flight) COLUMNS (p.id, f.carrier)) ORDER BY ALL;
+----
+1	KL
+2	AF
+3	KL
+
+# The verified keys are stored with the graph and survive a restart
+restart
+
+statement ok
+SET active_grammar_extensions = ['duckpgq'];
+
+query II
+EXPLAIN SELECT * FROM GRAPH_TABLE (g MATCH (a:Person)-[k:knows]->(b:Person) COLUMNS (a.id AS a, b.id AS b));
+----
+physical_plan	<!REGEX>:.*main\.Person.*
+
+# A key that is not unique is not recorded, and the vertex joins are kept
+statement ok
+INSERT INTO Person VALUES (2, 'Bob again');
+
+statement ok
+CREATE OR REPLACE PROPERTY GRAPH g
+VERTEX TABLES (Person, Flight)
+EDGE TABLES (
+    knows  SOURCE KEY (src) REFERENCES Person (id)
+           DESTINATION KEY (dst) REFERENCES Person (id),
+    booked SOURCE KEY (personId) REFERENCES Person (id)
+           DESTINATION KEY (carrier, number) REFERENCES Flight (carrier, number));
+
+query II
+SELECT table_name, verified_unique_keys FROM __duckpgq_internal WHERE property_graph = 'g' ORDER BY table_name;
+----
+Flight	[[carrier, number]]
+Person	[]
+booked	NULL
+knows	NULL
+
+query II
+EXPLAIN SELECT * FROM GRAPH_TABLE (g MATCH (a:Person)-[k:knows]->(b:Person) COLUMNS (a.id AS a, b.id AS b));
+----
+physical_plan	<REGEX>:.*main\.Person.*
+
+# Every match with a duplicated vertex row is returned once per row
+query II
+SELECT * FROM GRAPH_TABLE (g MATCH (a:Person)-[k:knows]->(b:Person) COLUMNS (a.id AS a, b.id AS b)) ORDER BY ALL;
+----
+1	2
+1	2
+1	3
+2	3
+2	3
+
+query II
+EXPLAIN SELECT * FROM GRAPH_TABLE (g MATCH (p:Person)-[b:booked]->(f:Flight) COLUMNS (p.id, f.carrier));
+----
+physical_plan	<!REGEX>:.*main\.Flight.*
+
+# A graph persisted by a version without the key check has no verified keys and keeps its vertex joins
+statement ok
+UPDATE __duckpgq_internal SET verified_unique_keys = NULL WHERE property_graph = 'g';
+
+restart
+
+statement ok
+SET active_grammar_extensions = ['duckpgq'];
+
+query II
+EXPLAIN SELECT * FROM GRAPH_TABLE (g MATCH (p:Person)-[b:booked]->(f:Flight) COLUMNS (p.id, f.carrier));
+----
+physical_plan	<REGEX>:.*main\.Flight.*

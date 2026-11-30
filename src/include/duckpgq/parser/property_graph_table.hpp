@@ -73,7 +73,15 @@ public:
 
 	shared_ptr<PropertyGraphTable> destination_pg_table;
 
+	//! Vertex tables only: key column sets that CREATE PROPERTY GRAPH found to be unique in the data (ignoring rows
+	//! with a NULL key component), for keys without a PRIMARY KEY or UNIQUE constraint. Rows modified after creation
+	//! are not re-checked.
+	vector<vector<Identifier>> verified_unique_keys;
+
 public:
+	//! Whether keys (in any order) is one of verified_unique_keys
+	bool HasVerifiedUniqueKey(const vector<Identifier> &keys) const;
+
 	string ToString() const;
 	bool Equals(const PropertyGraphTable *other_p) const;
 	bool SameTableIdentity(const PropertyGraphTable &other) const;

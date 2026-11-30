@@ -418,13 +418,14 @@ ORDER BY ALL;
 2
 3
 
-# Not eliminated: the vertex key has no PRIMARY KEY or UNIQUE constraint
+# Eliminated as well: Forum.id has no PRIMARY KEY or UNIQUE constraint, but CREATE PROPERTY GRAPH found it unique in
+# the data (a key with duplicates keeps its joins, see test/sql/create_pg/verified_unique_keys.test)
 query II
 EXPLAIN SELECT * FROM GRAPH_TABLE (g
     MATCH (f:Forum)-[m:hasModerator]->(p:Person)
     COLUMNS (f.id, p.id));
 ----
-physical_plan	<REGEX>:.*main\.Forum.*
+physical_plan	<!REGEX>:.*main\.Forum.*
 
 query II
 EXPLAIN SELECT * FROM GRAPH_TABLE (g
