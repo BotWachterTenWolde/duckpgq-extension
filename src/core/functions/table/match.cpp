@@ -265,6 +265,61 @@ static bool PGQNormalizeStructExtract(unique_ptr<ParsedExpression> &expression,
 	return true;
 }
 
+// The name under which the i-th property column of [table] is exposed: the name given with AS in PROPERTIES, which
+// defaults to the column name.
+static const Identifier &PGQPropertyName(const PropertyGraphTable &table, idx_t i) {
+	return i < table.column_aliases.size() ? table.column_aliases[i] : table.column_names[i];
+}
+
+// The column of [table] that the property [property] exposes, or nullptr when [table] has no property of that name.
+static const Identifier *PGQFindPropertyColumn(const PropertyGraphTable &table, const Identifier &property) {
+	for (idx_t i = 0; i < table.column_names.size(); i++) {
+		if (PGQPropertyName(table, i) == property) {
+			return &table.column_names[i];
+		}
+	}
+	return nullptr;
+}
+
+// Rewrites the property references <element variable>.<property name> in [expression] into references to the
+// columns those properties expose (SQL/PGQ 11.26). Other references are left as they are.
+static void PGQResolvePropertyRefs(ParsedExpression &expression,
+                                   const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map) {
+	if (expression.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto &column_names = expression.Cast<ColumnRefExpression>().ColumnNamesMutable();
+		if (column_names.size() != 2) {
+			return;
+		}
+		auto table = alias_map.find(column_names[0].GetIdentifierName());
+		if (table == alias_map.end()) {
+			return;
+		}
+		auto column = PGQFindPropertyColumn(*table->second, column_names[1]);
+		// A property named after its own column keeps the reference as written.
+		if (column && *column != column_names[1]) {
+			column_names[1] = *column;
+		}
+		return;
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expression, [&](ParsedExpression &child) { PGQResolvePropertyRefs(child, alias_map); });
+}
+
+// Resolves the property references in the element and subpath WHERE clauses of [path_list].
+static void PGQResolvePropertyRefs(vector<unique_ptr<PathReference>> &path_list,
+                                   const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map) {
+	for (auto &path_reference : path_list) {
+		if (path_reference->path_reference_type != PGQPathReferenceType::SUBPATH) {
+			continue;
+		}
+		auto &subpath = *reinterpret_cast<SubPath *>(path_reference.get());
+		if (subpath.where_clause) {
+			PGQResolvePropertyRefs(*subpath.where_clause, alias_map);
+		}
+		PGQResolvePropertyRefs(subpath.path_list, alias_map);
+	}
+}
+
 namespace {
 
 // Get fully-qualified column names for the property graph [tbl], and insert
@@ -273,7 +328,8 @@ void PopulateFullyQualifiedColName(const vector<shared_ptr<PropertyGraphTable>> 
                                    const case_insensitive_map_t<vector<string>> &tbl_name_to_aliases,
                                    case_insensitive_set_t &col_names) {
 	for (const auto &cur_tbl : tbls) {
-		for (const auto &cur_col : cur_tbl->column_names) {
+		for (idx_t i = 0; i < cur_tbl->column_names.size(); i++) {
+			const auto &cur_col = PGQPropertyName(*cur_tbl, i);
 			// It's legal to query by `<col>` instead of `<table>.<col>`.
 			col_names.insert(cur_col.GetIdentifierName());
 
@@ -308,6 +364,20 @@ GetFullyQualifiedColFromPg(const CreatePropertyGraphInfo &pg,
 	return col_names;
 }
 
+// Appends a reference to the column of every property of [tbl], bound to [alias] and named after the property.
+void AppendPropertyColRefs(const PropertyGraphTable &tbl, const string &alias,
+                           vector<unique_ptr<ColumnRefExpression>> &col_refs) {
+	col_refs.reserve(col_refs.size() + tbl.column_names.size());
+	for (idx_t i = 0; i < tbl.column_names.size(); i++) {
+		auto col_ref = PGQColumnRef(alias, tbl.column_names[i], true);
+		const auto &property_name = PGQPropertyName(tbl, i);
+		if (property_name != tbl.column_names[i]) {
+			col_ref->SetAlias(property_name);
+		}
+		col_refs.push_back(std::move(col_ref));
+	}
+}
+
 // Get all fully-qualified column names from the given property graph [pg] for
 // the given relation [alias], only vertex table is selected.
 //
@@ -318,10 +388,7 @@ GetColRefExprFromPg(const case_insensitive_map_t<shared_ptr<PropertyGraphTable>>
 	auto iter = alias_map.find(alias);
 	D_ASSERT(iter != alias_map.end());
 	const auto &tbl = iter->second;
-	registered_col_names.reserve(tbl->column_names.size());
-	for (const auto &cur_col : tbl->column_names) {
-		registered_col_names.emplace_back(PGQColumnRef(alias, cur_col, true));
-	}
+	AppendPropertyColRefs(*tbl, alias, registered_col_names);
 	return registered_col_names;
 }
 
@@ -340,11 +407,7 @@ GetColRefExprFromPg(const case_insensitive_map_t<shared_ptr<PropertyGraphTable>>
 		if (anonymous_aliases.count(alias)) {
 			continue;
 		}
-		// Skip edge table.
-		registered_col_names.reserve(registered_col_names.size() + tbl->column_names.size());
-		for (const auto &cur_col : tbl->column_names) {
-			registered_col_names.emplace_back(PGQColumnRef(alias, cur_col, true));
-		}
+		AppendPropertyColRefs(*tbl, alias, registered_col_names);
 	}
 	return registered_col_names;
 }
@@ -1423,10 +1486,32 @@ unique_ptr<TableRef> PGQMatchFunction::MatchBindReplace(ClientContext &context, 
 			PGQCountBindings(*path_reference, optional_matches.binding_counts);
 		}
 	}
-	for (idx_t idx_i = 0; idx_i < ref->path_patterns.size(); idx_i++) {
-		auto &path_pattern = ref->path_patterns[idx_i];
+	for (auto &path_pattern : ref->path_patterns) {
 		PGQResolveElementLabels(*path_pattern, *pg_table);
 		PGQCheckPathModeSupport(*path_pattern);
+	}
+
+	// The element WHERE clauses are consumed by the path translation, so their properties are resolved first. An
+	// unknown label is reported by the path translation.
+	{
+		case_insensitive_map_t<shared_ptr<PropertyGraphTable>> element_tables;
+		for (auto &path_pattern : ref->path_patterns) {
+			vector<PathElement *> elements;
+			PGQFlattenPathElements(path_pattern->path_elements, elements);
+			for (auto *element : elements) {
+				auto table = pg_table->label_map.find(element->label);
+				if (table != pg_table->label_map.end()) {
+					element_tables[element->variable_binding] = table->second;
+				}
+			}
+		}
+		for (auto &path_pattern : ref->path_patterns) {
+			PGQResolvePropertyRefs(path_pattern->path_elements, element_tables);
+		}
+	}
+
+	for (idx_t idx_i = 0; idx_i < ref->path_patterns.size(); idx_i++) {
+		auto &path_pattern = ref->path_patterns[idx_i];
 		// Check if the element is PathElement or a Subpath with potentially many
 		// items
 		ProcessPathList(path_pattern->path_elements, conditions, final_select_node, alias_map, *pg_table,
@@ -1439,12 +1524,25 @@ unique_ptr<TableRef> PGQMatchFunction::MatchBindReplace(ClientContext &context, 
 	for (auto &column : ref->column_list) {
 		PGQNormalizeGraphElementRefs(column, alias_to_vertex_and_edge_tables);
 	}
+	CheckColumnBinding(*pg_table, *ref, alias_to_vertex_and_edge_tables);
+
+	// Map property names to their columns. A selected property keeps its property name as the column name.
+	for (auto &column : ref->column_list) {
+		if (column->GetExpressionClass() == ExpressionClass::COLUMN_REF && !column->HasAlias()) {
+			auto written_name = column->Cast<ColumnRefExpression>().ColumnNames().back();
+			PGQResolvePropertyRefs(*column, alias_to_vertex_and_edge_tables);
+			if (column->Cast<ColumnRefExpression>().ColumnNames().back() != written_name) {
+				column->SetAlias(written_name);
+			}
+		} else {
+			PGQResolvePropertyRefs(*column, alias_to_vertex_and_edge_tables);
+		}
+	}
 	if (ref->where_clause) {
 		PGQNormalizeGraphElementRefs(ref->where_clause, alias_to_vertex_and_edge_tables);
+		PGQResolvePropertyRefs(*ref->where_clause, alias_to_vertex_and_edge_tables);
 		conditions.push_back(std::move(ref->where_clause));
 	}
-
-	CheckColumnBinding(*pg_table, *ref, alias_to_vertex_and_edge_tables);
 
 	// Vertex-join elimination: at this point every expression of the translated query is either in the column list
 	// or in conditions, so the planner can see all references to each vertex variable.
