@@ -118,3 +118,26 @@ query II
 SELECT * FROM GRAPH_TABLE (g1 MATCH p = ANY SHORTEST (a:City WHERE a.cityname = 'Amsterdam')-[r:Road]->+(b:City WHERE b.cityname = 'Delft') COLUMNS (path_length(p) AS len, b.cityname));
 ----
 2	Delft
+
+# A bare property name resolves to the only element variable that has that property.
+query I
+SELECT * FROM GRAPH_TABLE (g1 MATCH (c:City) WHERE cityname = 'Utrecht' COLUMNS (cityname));
+----
+Utrecht
+
+query II
+SELECT * FROM GRAPH_TABLE (g1 MATCH (a:City)-[r:Road]->(b:City) WHERE distance > 50 COLUMNS (distance, b.cityname));
+----
+60	Delft
+
+# It is ambiguous when several element variables have it.
+statement error
+SELECT * FROM GRAPH_TABLE (g1 MATCH (a:City)-[r:Road]->(b:City) COLUMNS (cityname));
+----
+Property cityname is ambiguous: it is a property of a, b; qualify it with an element variable
+
+# The bare column name is not a property name.
+statement error
+SELECT * FROM GRAPH_TABLE (g1 MATCH (c:City) COLUMNS (name));
+----
+Property name is never registered!
