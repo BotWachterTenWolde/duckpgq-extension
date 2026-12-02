@@ -132,3 +132,65 @@ query II
 EXPLAIN SELECT * FROM GRAPH_TABLE (g MATCH (p:Person)-[b:booked]->(f:Flight) COLUMNS (p.id, f.carrier));
 ----
 physical_plan	<REGEX>:.*main\.Flight.*
+
+# ALTER PROPERTY GRAPH checks the vertex keys that added edge tables reference
+statement ok
+CREATE TABLE City AS SELECT * FROM (VALUES (1, 'Amsterdam'), (2, 'Paris')) t(id, name);
+
+statement ok
+CREATE TABLE road AS SELECT * FROM (VALUES (1, 2), (2, 1)) t(a, b);
+
+statement ok
+CREATE TABLE lives AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(personId, cityId);
+
+statement ok
+CREATE PROPERTY GRAPH h VERTEX TABLES (City);
+
+query II
+SELECT table_name, verified_unique_keys FROM __duckpgq_internal WHERE property_graph = 'h' ORDER BY table_name;
+----
+City	[]
+
+statement ok
+ALTER PROPERTY GRAPH h ADD EDGE TABLES (road SOURCE KEY (a) REFERENCES City (id) DESTINATION KEY (b) REFERENCES City (id));
+
+query II
+SELECT table_name, verified_unique_keys FROM __duckpgq_internal WHERE property_graph = 'h' ORDER BY table_name;
+----
+City	[[id]]
+road	NULL
+
+query II
+EXPLAIN SELECT * FROM GRAPH_TABLE (h MATCH (x:City)-[r:road]->(y:City) COLUMNS (x.id AS x, y.id AS y));
+----
+physical_plan	<!REGEX>:.*main\.City.*
+
+query II
+SELECT * FROM GRAPH_TABLE (h MATCH (x:City)-[r:road]->(y:City) COLUMNS (x.id AS x, y.id AS y)) ORDER BY ALL;
+----
+1	2
+2	1
+
+# Person still has a duplicate id, so the added edge table keeps its Person join; City stays recorded
+statement ok
+ALTER PROPERTY GRAPH h ADD VERTEX TABLES (Person) ADD EDGE TABLES (lives SOURCE KEY (personId) REFERENCES Person (id) DESTINATION KEY (cityId) REFERENCES City (id));
+
+query II
+SELECT table_name, verified_unique_keys FROM __duckpgq_internal WHERE property_graph = 'h' ORDER BY table_name;
+----
+City	[[id]]
+Person	[]
+lives	NULL
+road	NULL
+
+query II
+EXPLAIN SELECT * FROM GRAPH_TABLE (h MATCH (p:Person)-[l:lives]->(c:City) COLUMNS (p.id, c.id AS c));
+----
+physical_plan	<REGEX>:.*main\.Person.*
+
+query II
+SELECT * FROM GRAPH_TABLE (h MATCH (p:Person)-[l:lives]->(c:City) COLUMNS (p.id, c.id AS c)) ORDER BY ALL;
+----
+1	1
+2	2
+2	2
