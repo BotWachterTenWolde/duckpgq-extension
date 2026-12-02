@@ -265,6 +265,106 @@ static bool PGQNormalizeStructExtract(unique_ptr<ParsedExpression> &expression,
 	return true;
 }
 
+// Rewrites the property reference <property name> to <element variable>.<column> when exactly one element variable
+// has a property of that name (SQL/PGQ 11.26). A property named after its own column is left to DuckDB's binder, as
+// is a name that no element variable has as a property.
+static void PGQResolveBarePropertyRef(vector<Identifier> &column_names,
+                                      const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map) {
+	const auto &property = column_names[0];
+	if (alias_map.count(property.GetIdentifierName())) {
+		// A bare element variable.
+		return;
+	}
+	vector<string> owners;
+	const Identifier *owner_column = nullptr;
+	bool renamed = false;
+	for (const auto &entry : alias_map) {
+		auto column = entry.second->FindPropertyColumn(property);
+		if (!column) {
+			continue;
+		}
+		owners.push_back(entry.first);
+		owner_column = column;
+		renamed = renamed || *column != property;
+	}
+	if (!renamed) {
+		return;
+	}
+	if (owners.size() > 1) {
+		std::sort(owners.begin(), owners.end());
+		throw BinderException("Property %s is ambiguous: it is a property of %s; qualify it with an element variable",
+		                      property.GetIdentifierName(), StringUtil::Join(owners, ", "));
+	}
+	column_names = {PGQIdentifier(owners[0]), *owner_column};
+}
+
+// Rewrites the property references in [expression], <element variable>.<property name> or a bare <property name>,
+// into references to the columns those properties expose (SQL/PGQ 11.26). Other references are left as they are.
+static void PGQResolvePropertyRefs(ParsedExpression &expression,
+                                   const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map) {
+	if (expression.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto &column_names = expression.Cast<ColumnRefExpression>().ColumnNamesMutable();
+		if (column_names.size() == 1) {
+			PGQResolveBarePropertyRef(column_names, alias_map);
+			return;
+		}
+		if (column_names.size() != 2) {
+			return;
+		}
+		auto table = alias_map.find(column_names[0].GetIdentifierName());
+		if (table == alias_map.end()) {
+			return;
+		}
+		auto column = table->second->FindPropertyColumn(column_names[1]);
+		// A property named after its own column keeps the reference as written.
+		if (column && *column != column_names[1]) {
+			column_names[1] = *column;
+		}
+		return;
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expression, [&](ParsedExpression &child) { PGQResolvePropertyRefs(child, alias_map); });
+}
+
+// Resolves the property references in the element and subpath WHERE clauses of [path_list].
+static void PGQResolvePropertyRefs(vector<unique_ptr<PathReference>> &path_list,
+                                   const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map) {
+	for (auto &path_reference : path_list) {
+		if (path_reference->path_reference_type != PGQPathReferenceType::SUBPATH) {
+			continue;
+		}
+		auto &subpath = *reinterpret_cast<SubPath *>(path_reference.get());
+		if (subpath.where_clause) {
+			PGQResolvePropertyRefs(*subpath.where_clause, alias_map);
+		}
+		PGQResolvePropertyRefs(subpath.path_list, alias_map);
+	}
+}
+
+// Resolves every property reference of [ref], in the element and subpath WHERE clauses, the COLUMNS clause and the
+// graph-table WHERE clause, to the column it exposes. A selected property that is not given an output name with AS is
+// named after the property as written.
+static void PGQResolvePropertyRefs(MatchExpression &ref,
+                                   const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map) {
+	for (auto &path_pattern : ref.path_patterns) {
+		PGQResolvePropertyRefs(path_pattern->path_elements, alias_map);
+	}
+	for (auto &column : ref.column_list) {
+		if (column->GetExpressionClass() != ExpressionClass::COLUMN_REF || column->HasAlias()) {
+			PGQResolvePropertyRefs(*column, alias_map);
+			continue;
+		}
+		auto written_name = column->Cast<ColumnRefExpression>().ColumnNames().back();
+		PGQResolvePropertyRefs(*column, alias_map);
+		if (column->Cast<ColumnRefExpression>().ColumnNames().back() != written_name) {
+			column->SetAlias(written_name);
+		}
+	}
+	if (ref.where_clause) {
+		PGQResolvePropertyRefs(*ref.where_clause, alias_map);
+	}
+}
+
 namespace {
 
 // Get fully-qualified column names for the property graph [tbl], and insert
@@ -273,7 +373,8 @@ void PopulateFullyQualifiedColName(const vector<shared_ptr<PropertyGraphTable>> 
                                    const case_insensitive_map_t<vector<string>> &tbl_name_to_aliases,
                                    case_insensitive_set_t &col_names) {
 	for (const auto &cur_tbl : tbls) {
-		for (const auto &cur_col : cur_tbl->column_names) {
+		for (idx_t i = 0; i < cur_tbl->column_names.size(); i++) {
+			const auto &cur_col = cur_tbl->PropertyName(i);
 			// It's legal to query by `<col>` instead of `<table>.<col>`.
 			col_names.insert(cur_col.GetIdentifierName());
 
@@ -308,6 +409,20 @@ GetFullyQualifiedColFromPg(const CreatePropertyGraphInfo &pg,
 	return col_names;
 }
 
+// Appends a reference to the column of every property of [tbl], bound to [alias] and named after the property.
+void AppendPropertyColRefs(const PropertyGraphTable &tbl, const string &alias,
+                           vector<unique_ptr<ColumnRefExpression>> &col_refs) {
+	col_refs.reserve(col_refs.size() + tbl.column_names.size());
+	for (idx_t i = 0; i < tbl.column_names.size(); i++) {
+		auto col_ref = PGQColumnRef(alias, tbl.column_names[i], true);
+		const auto &property_name = tbl.PropertyName(i);
+		if (property_name != tbl.column_names[i]) {
+			col_ref->SetAlias(property_name);
+		}
+		col_refs.push_back(std::move(col_ref));
+	}
+}
+
 // Get all fully-qualified column names from the given property graph [pg] for
 // the given relation [alias], only vertex table is selected.
 //
@@ -318,10 +433,7 @@ GetColRefExprFromPg(const case_insensitive_map_t<shared_ptr<PropertyGraphTable>>
 	auto iter = alias_map.find(alias);
 	D_ASSERT(iter != alias_map.end());
 	const auto &tbl = iter->second;
-	registered_col_names.reserve(tbl->column_names.size());
-	for (const auto &cur_col : tbl->column_names) {
-		registered_col_names.emplace_back(PGQColumnRef(alias, cur_col, true));
-	}
+	AppendPropertyColRefs(*tbl, alias, registered_col_names);
 	return registered_col_names;
 }
 
@@ -340,11 +452,7 @@ GetColRefExprFromPg(const case_insensitive_map_t<shared_ptr<PropertyGraphTable>>
 		if (anonymous_aliases.count(alias)) {
 			continue;
 		}
-		// Skip edge table.
-		registered_col_names.reserve(registered_col_names.size() + tbl->column_names.size());
-		for (const auto &cur_col : tbl->column_names) {
-			registered_col_names.emplace_back(PGQColumnRef(alias, cur_col, true));
-		}
+		AppendPropertyColRefs(*tbl, alias, registered_col_names);
 	}
 	return registered_col_names;
 }
@@ -427,6 +535,29 @@ static vector<Identifier> PGQMainLabels(const vector<shared_ptr<PropertyGraphTab
 static bool PGQSameVertexTable(const shared_ptr<PropertyGraphTable> &reference,
                                const shared_ptr<PropertyGraphTable> &table) {
 	return reference && reference->SameTableIdentity(*table);
+}
+
+// The number of vertices of the path-finding CSR of edge_table, as a SELECT query. See PathFindingVertexCountSQL for
+// an edge table between two different vertex tables.
+static string PGQPathFindingVertexCount(const PropertyGraphTable &edge_table, const string &binding) {
+	if (IsSameGraphVertexReference(edge_table)) {
+		return DuckPGQSQLCountTable(*edge_table.source_pg_table, binding, edge_table.source_pk[0]);
+	}
+	return PathFindingVertexCountSQL(edge_table);
+}
+
+// The id in the path-finding CSR of edge_table of the vertex bound to binding, a row of vertex_table.
+static string PGQPathFindingVertexId(const PropertyGraphTable &edge_table,
+                                     const shared_ptr<PropertyGraphTable> &vertex_table, const string &binding) {
+	auto rowid = DuckPGQSQL::Column(string("rowid"), binding);
+	if (IsSameGraphVertexReference(edge_table) || PGQSameVertexTable(edge_table.source_pg_table, vertex_table)) {
+		return rowid;
+	}
+	if (PGQSameVertexTable(edge_table.destination_pg_table, vertex_table)) {
+		return "add(" + rowid + ", (" + PathFindingSourceCountSQL(edge_table) + "))";
+	}
+	throw BinderException("Vertex table %s is neither the source nor the destination of edge table %s",
+	                      vertex_table->table_name.GetIdentifierName(), edge_table.table_name.GetIdentifierName());
 }
 
 // A named element whose variable is a registered label keeps the historical DuckPGQ reading (a) == (a:a).
@@ -641,7 +772,12 @@ PathFindingCSR &PGQMatchFunction::GetPathFindingCSR(PathFindingCSRs &csrs, uniqu
 	csr.cte_name = "cte" + std::to_string(local_index + 1);
 	csr.count_alias = local_index == 0 ? string("__x") : "__x" + std::to_string(local_index);
 	unique_ptr<CommonTableExpressionInfo> cte;
-	if (directed) {
+	if (!IsSameGraphVertexReference(*edge_table)) {
+		// One vertex numbering over both vertex tables, see PathFindingVertexCountSQL.
+		cte = directed
+		          ? CreateDirectedHeterogeneousCSRCTE(edge_table, src_binding, edge_binding, dst_binding, csr.csr_id)
+		          : CreateUndirectedHeterogeneousCSRCTE(edge_table, select_node, csr.csr_id);
+	} else if (directed) {
 		cte = CreateDirectedCSRCTE(edge_table, src_binding, edge_binding, dst_binding, csr.csr_id);
 	} else {
 		// Adds the edges CTE it reads from to select_node first, so that it precedes this CTE.
@@ -778,29 +914,48 @@ PGQMatchFunction::GenerateShortestPathCTE(CreatePropertyGraphInfo &pg_table, Sub
 	// AddPathQuantifierCondition (iterativelengthbounded, which builds no path) drops the pairs without such a walk
 	// first, so the path is built once, for the pairs that remain.
 	const bool bounded = edge_subpath->lower > 0;
-	path_finding_conditions.push_back(AddPathQuantifierCondition(previous_vertex_element->variable_binding,
-	                                                             next_vertex_element->variable_binding, edge_table,
-	                                                             edge_subpath, csr));
+	const bool heterogeneous = !IsSameGraphVertexReference(*edge_table);
+	// Over an edge table between two different vertex tables the endpoints can come from either table (in both
+	// orders for an undirected edge), so take them from the vertex patterns.
+	const auto previous_vertex_table =
+	    heterogeneous ? FindGraphTable(previous_vertex_element->label, pg_table) : edge_table->source_pg_table;
+	const auto next_vertex_table =
+	    heterogeneous ? FindGraphTable(next_vertex_element->label, pg_table) : edge_table->destination_pg_table;
+	const auto &previous_binding = previous_vertex_element->variable_binding;
+	const auto &next_binding = next_vertex_element->variable_binding;
+	path_finding_conditions.push_back(AddPathQuantifierCondition(previous_binding, next_binding, previous_vertex_table,
+	                                                             next_vertex_table, edge_table, edge_subpath, csr));
 
-	std::ostringstream query;
-	query << "SELECT " << (bounded ? "shortestpathbounded(" : "shortestpath(") << csr.csr_id << ", ("
-	      << DuckPGQSQLCountTable(*edge_table->source_pg_table, previous_vertex_element->variable_binding,
-	                              edge_table->source_pk[0])
-	      << "), " << DuckPGQSQL::Column(string("rowid"), previous_vertex_element->variable_binding) << ", "
-	      << DuckPGQSQL::Column(string("rowid"), next_vertex_element->variable_binding);
+	std::ostringstream path;
+	path << (bounded ? "shortestpathbounded(" : "shortestpath(") << csr.csr_id << ", ("
+	     << PGQPathFindingVertexCount(*edge_table, previous_binding) << "), "
+	     << PGQPathFindingVertexId(*edge_table, previous_vertex_table, previous_binding) << ", "
+	     << PGQPathFindingVertexId(*edge_table, next_vertex_table, next_binding);
 	if (bounded) {
 		// Adding the CSR count column (always 0) makes the call depend on the CSR CTE, which must run first.
-		query << ", add(" << DuckPGQSQL::Column(string("temp"), csr.count_alias) << ", " << edge_subpath->lower << "), "
-		      << edge_subpath->upper;
+		path << ", add(" << DuckPGQSQL::Column(string("temp"), csr.count_alias) << ", " << edge_subpath->lower << "), "
+		     << edge_subpath->upper;
 	}
-	query << ") AS path, " << DuckPGQSQL::Column(string("rowid"), previous_vertex_element->variable_binding)
-	      << " AS src_rowid, " << DuckPGQSQL::Column(string("rowid"), next_vertex_element->variable_binding)
-	      << " AS dst_rowid FROM "
-	      << DuckPGQSQL::TableRef(*edge_table->source_pg_table, previous_vertex_element->variable_binding)
-	      << " CROSS JOIN "
-	      << DuckPGQSQL::TableRef(*edge_table->destination_pg_table, next_vertex_element->variable_binding)
-	      << " CROSS JOIN (SELECT multiply(0, count(" << csr.cte_name << ".temp)) AS temp FROM " << csr.cte_name
-	      << ") AS " << csr.count_alias;
+	path << ")";
+
+	std::ostringstream query;
+	if (heterogeneous) {
+		// The path lists CSR vertex ids at the odd positions; give the destination vertices their own rowids back.
+		const auto offset = DuckPGQSQL::Column(string("n"), string("__pgq_offset"));
+		query << "SELECT list_transform(" << path.str()
+		      << ", lambda __pgq_element, __pgq_index: CASE WHEN __pgq_index % 2 = 1 AND __pgq_element >= " << offset
+		      << " THEN __pgq_element - " << offset << " ELSE __pgq_element END)";
+	} else {
+		query << "SELECT " << path.str();
+	}
+	query << " AS path, " << DuckPGQSQL::Column(string("rowid"), previous_binding) << " AS src_rowid, "
+	      << DuckPGQSQL::Column(string("rowid"), next_binding) << " AS dst_rowid FROM "
+	      << DuckPGQSQL::TableRef(*previous_vertex_table, previous_binding) << " CROSS JOIN "
+	      << DuckPGQSQL::TableRef(*next_vertex_table, next_binding) << " CROSS JOIN (SELECT multiply(0, count("
+	      << csr.cte_name << ".temp)) AS temp FROM " << csr.cte_name << ") AS " << csr.count_alias;
+	if (heterogeneous) {
+		query << " CROSS JOIN (SELECT (" << PathFindingSourceCountSQL(*edge_table) << ") AS n) AS __pgq_offset";
+	}
 
 	auto select_statement = DuckPGQSQL::ParseSelect(query.str());
 	select_statement->node->Cast<SelectNode>().where_clause = CreateWhereClause(path_finding_conditions);
@@ -992,26 +1147,24 @@ void PGQMatchFunction::AddEdgeJoins(const shared_ptr<PropertyGraphTable> &edge_t
 	}
 }
 
-unique_ptr<ParsedExpression>
-PGQMatchFunction::AddPathQuantifierCondition(const string &prev_binding, const string &next_binding,
-                                             const shared_ptr<PropertyGraphTable> &edge_table, const SubPath *subpath,
-                                             const PathFindingCSR &csr) {
+unique_ptr<ParsedExpression> PGQMatchFunction::AddPathQuantifierCondition(
+    const string &prev_binding, const string &next_binding, const shared_ptr<PropertyGraphTable> &prev_table,
+    const shared_ptr<PropertyGraphTable> &next_table, const shared_ptr<PropertyGraphTable> &edge_table,
+    const SubPath *subpath, const PathFindingCSR &csr) {
+	const auto vertex_count = PGQPathFindingVertexCount(*edge_table, prev_binding);
+	const auto prev_id = PGQPathFindingVertexId(*edge_table, prev_table, prev_binding);
+	const auto next_id = PGQPathFindingVertexId(*edge_table, next_table, next_binding);
 	std::ostringstream expression;
 	if (subpath->lower > 0) {
 		// The shortest path may be shorter than the lower bound while a longer walk fits: ask for a walk within the
 		// bounds instead of filtering on the shortest length. Only its length is computed, no path is built.
-		expression << "iterativelengthbounded(" << csr.csr_id << ", ("
-		           << DuckPGQSQLCountTable(*edge_table->source_pg_table, prev_binding, edge_table->source_pk[0])
-		           << "), " << DuckPGQSQL::Column(string("rowid"), prev_binding) << ", "
-		           << DuckPGQSQL::Column(string("rowid"), next_binding) << ", add("
-		           << DuckPGQSQL::Column(string("temp"), csr.count_alias) << ", " << subpath->lower << "), "
-		           << subpath->upper << ") IS NOT NULL";
+		expression << "iterativelengthbounded(" << csr.csr_id << ", (" << vertex_count << "), " << prev_id << ", "
+		           << next_id << ", add(" << DuckPGQSQL::Column(string("temp"), csr.count_alias) << ", "
+		           << subpath->lower << "), " << subpath->upper << ") IS NOT NULL";
 		return DuckPGQSQL::ParseExpression(expression.str());
 	}
 	expression << "add(" << DuckPGQSQL::Column(string("temp"), csr.count_alias) << ", iterativelength(" << csr.csr_id
-	           << ", (" << DuckPGQSQLCountTable(*edge_table->source_pg_table, prev_binding, edge_table->source_pk[0])
-	           << "), " << DuckPGQSQL::Column(string("rowid"), prev_binding) << ", "
-	           << DuckPGQSQL::Column(string("rowid"), next_binding) << "))";
+	           << ", (" << vertex_count << "), " << prev_id << ", " << next_id << "))";
 	if (subpath->upper == NumericLimits<int64_t>::Maximum()) {
 		expression << " >= " << subpath->lower;
 		return DuckPGQSQL::ParseExpression(expression.str());
@@ -1023,6 +1176,8 @@ PGQMatchFunction::AddPathQuantifierCondition(const string &prev_binding, const s
 void PGQMatchFunction::AddPathFinding(unique_ptr<SelectNode> &select_node,
                                       vector<unique_ptr<ParsedExpression>> &conditions, const string &prev_binding,
                                       const string &edge_binding, const string &next_binding,
+                                      const shared_ptr<PropertyGraphTable> &prev_table,
+                                      const shared_ptr<PropertyGraphTable> &next_table,
                                       const shared_ptr<PropertyGraphTable> &edge_table,
                                       CreatePropertyGraphInfo &pg_table, SubPath *subpath, PGQMatchType edge_type,
                                       VertexJoinMap &vertex_joins, PathFindingCSRs &csrs) {
@@ -1036,6 +1191,8 @@ void PGQMatchFunction::AddPathFinding(unique_ptr<SelectNode> &select_node,
 	const bool reversed = edge_type == PGQMatchType::MATCH_EDGE_LEFT;
 	const auto &src_binding = reversed ? next_binding : prev_binding;
 	const auto &dst_binding = reversed ? prev_binding : next_binding;
+	const auto &src_table = reversed ? next_table : prev_table;
+	const auto &dst_table = reversed ? prev_table : next_table;
 	//! START
 	//! FROM (SELECT count(cte<n>.temp) * 0 as temp from cte<n>) __x<n>
 	auto &csr = GetPathFindingCSR(csrs, select_node, edge_table, edge_type != PGQMatchType::MATCH_EDGE_ANY, src_binding,
@@ -1054,7 +1211,8 @@ void PGQMatchFunction::AddPathFinding(unique_ptr<SelectNode> &select_node,
 	//! START
 	//! WHERE __x<n>.temp + iterativelength(<csr_id>, (SELECT count(c.id)
 	//!       from dst c, a.rowid, b.rowid) between lower and upper
-	conditions.push_back(AddPathQuantifierCondition(src_binding, dst_binding, edge_table, subpath, csr));
+	conditions.push_back(
+	    AddPathQuantifierCondition(src_binding, dst_binding, src_table, dst_table, edge_table, subpath, csr));
 	//! END
 	//! WHERE __x<n>.temp + iterativelength(<csr_id>, (SELECT count(s.id)
 	//! from src s, a.rowid, b.rowid) between lower and upper
@@ -1232,8 +1390,9 @@ void PGQMatchFunction::ProcessPathList(vector<unique_ptr<PathReference>> &path_l
 			} else if (edge_subpath->upper > 1) {
 				// Add the path-finding
 				AddPathFinding(final_select_node, conditions, previous_vertex_element->variable_binding,
-				               edge_element->variable_binding, next_vertex_element->variable_binding, edge_table,
-				               pg_table, edge_subpath, edge_element->match_type, vertex_joins, csrs);
+				               edge_element->variable_binding, next_vertex_element->variable_binding,
+				               previous_vertex_table, next_vertex_table, edge_table, pg_table, edge_subpath,
+				               edge_element->match_type, vertex_joins, csrs);
 			} else {
 				AddEdgeJoins(edge_table, previous_vertex_table, next_vertex_table, edge_element->match_type,
 				             edge_element->variable_binding, previous_vertex_element->variable_binding,
@@ -1322,44 +1481,6 @@ void PGQMatchFunction::AddOptionalSegment(vector<unique_ptr<PathReference>> &pat
 	optional_matches.segments.push_back(std::move(segment));
 }
 
-void PGQMatchFunction::PopulateGraphTableAliasMap(
-    const CreatePropertyGraphInfo &pg_table, const unique_ptr<PathReference> &path_reference,
-    case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_to_vertex_and_edge_tables) {
-	PathElement *path_elem = GetPathElement(path_reference);
-
-	// Populate binding from PathElement.
-	if (path_elem != nullptr) {
-		auto iter = pg_table.label_map.find(path_elem->label);
-		if (iter == pg_table.label_map.end()) {
-			throw BinderException("The label %s is not registered in property graph %s", path_elem->label,
-			                      pg_table.property_graph_name);
-		}
-		alias_to_vertex_and_edge_tables[path_elem->variable_binding] = iter->second;
-		return;
-	}
-
-	// Recursively populate binding from SubPath.
-	SubPath *sub_path = GetSubPath(path_reference);
-	D_ASSERT(sub_path != nullptr);
-	const auto &path_list = sub_path->path_list;
-	for (const auto &cur_path : path_list) {
-		PopulateGraphTableAliasMap(pg_table, cur_path, alias_to_vertex_and_edge_tables);
-	}
-}
-
-case_insensitive_map_t<shared_ptr<PropertyGraphTable>>
-PGQMatchFunction::PopulateGraphTableAliasMap(const CreatePropertyGraphInfo &pg_table,
-                                             const MatchExpression &match_expr) {
-	case_insensitive_map_t<shared_ptr<PropertyGraphTable>> alias_to_vertex_and_edge_tables;
-	for (idx_t idx_i = 0; idx_i < match_expr.path_patterns.size(); idx_i++) {
-		const auto &path_list = match_expr.path_patterns[idx_i]->path_elements;
-		for (const auto &cur_path : path_list) {
-			PopulateGraphTableAliasMap(pg_table, cur_path, alias_to_vertex_and_edge_tables);
-		}
-	}
-	return alias_to_vertex_and_edge_tables;
-}
-
 void PGQMatchFunction::CheckColumnBinding(
     const CreatePropertyGraphInfo &pg_table, const MatchExpression &ref,
     const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_to_vertex_and_edge_tables) {
@@ -1423,28 +1544,50 @@ unique_ptr<TableRef> PGQMatchFunction::MatchBindReplace(ClientContext &context, 
 			PGQCountBindings(*path_reference, optional_matches.binding_counts);
 		}
 	}
-	for (idx_t idx_i = 0; idx_i < ref->path_patterns.size(); idx_i++) {
-		auto &path_pattern = ref->path_patterns[idx_i];
+	for (auto &path_pattern : ref->path_patterns) {
 		PGQResolveElementLabels(*path_pattern, *pg_table);
 		PGQCheckPathModeSupport(*path_pattern);
+	}
+
+	// Maps from graph element alias to table, including vertex and edge tables.
+	case_insensitive_map_t<shared_ptr<PropertyGraphTable>> alias_to_vertex_and_edge_tables;
+	bool all_labels_known = true;
+	for (auto &path_pattern : ref->path_patterns) {
+		vector<PathElement *> elements;
+		PGQFlattenPathElements(path_pattern->path_elements, elements);
+		for (auto *element : elements) {
+			auto table = pg_table->label_map.find(element->label);
+			if (table == pg_table->label_map.end()) {
+				all_labels_known = false;
+				continue;
+			}
+			alias_to_vertex_and_edge_tables[element->variable_binding] = table->second;
+		}
+	}
+
+	// Properties: check the selected ones against the property names, then resolve every property reference of the
+	// MATCH to its column. This happens before the path translation, which consumes the element WHERE clauses, so
+	// everything after this point sees column references only. An unknown label is reported by the path translation.
+	if (all_labels_known) {
+		for (auto &column : ref->column_list) {
+			PGQNormalizeGraphElementRefs(column, alias_to_vertex_and_edge_tables);
+		}
+		PGQNormalizeGraphElementRefs(ref->where_clause, alias_to_vertex_and_edge_tables);
+		CheckColumnBinding(*pg_table, *ref, alias_to_vertex_and_edge_tables);
+		PGQResolvePropertyRefs(*ref, alias_to_vertex_and_edge_tables);
+	}
+
+	for (idx_t idx_i = 0; idx_i < ref->path_patterns.size(); idx_i++) {
+		auto &path_pattern = ref->path_patterns[idx_i];
 		// Check if the element is PathElement or a Subpath with potentially many
 		// items
 		ProcessPathList(path_pattern->path_elements, conditions, final_select_node, alias_map, *pg_table,
 		                extra_alias_counter, *ref, vertex_joins, csrs, optional_matches);
 	}
 
-	// Maps from graph element alias to table, including vertex and edge tables.
-	auto alias_to_vertex_and_edge_tables = PopulateGraphTableAliasMap(*pg_table, *ref);
-
-	for (auto &column : ref->column_list) {
-		PGQNormalizeGraphElementRefs(column, alias_to_vertex_and_edge_tables);
-	}
 	if (ref->where_clause) {
-		PGQNormalizeGraphElementRefs(ref->where_clause, alias_to_vertex_and_edge_tables);
 		conditions.push_back(std::move(ref->where_clause));
 	}
-
-	CheckColumnBinding(*pg_table, *ref, alias_to_vertex_and_edge_tables);
 
 	// Vertex-join elimination: at this point every expression of the translated query is either in the column list
 	// or in conditions, so the planner can see all references to each vertex variable.
@@ -1920,15 +2063,13 @@ void VertexEliminationPlanner::RewriteExpression(unique_ptr<ParsedExpression> &e
 	if (cast_type != plan->second.cast_type.end()) {
 		replacement = make_uniq<CastExpression>(cast_type->second, std::move(replacement));
 	}
-	// Reproduce the result column name the vertex column would have had. DuckDB names a column reference after the
-	// catalog column when it has no alias or an alias that only differs in case, so COLUMNS (v.ID) and
-	// COLUMNS (v.id AS ID) both yield the catalog spelling. (An alias that differs only in case from the *edge*
-	// column's name is still renamed by that rule; the join-based translation did not have that collision.)
-	auto &catalog_name = plan->second.output_name[key_name];
+	// Reproduce the result column name the vertex column would have had: the alias as written, or the catalog
+	// spelling of the vertex column when the reference has no alias, so COLUMNS (v.ID) yields id and
+	// COLUMNS (v.id AS ID) yields ID.
 	if (expression->HasAlias()) {
-		replacement->SetAlias(expression->GetAlias() == catalog_name ? catalog_name : expression->GetAlias());
+		replacement->SetAlias(expression->GetAlias());
 	} else if (preserve_name) {
-		replacement->SetAlias(catalog_name);
+		replacement->SetAlias(plan->second.output_name[key_name]);
 	}
 	expression = std::move(replacement);
 }
