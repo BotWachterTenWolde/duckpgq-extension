@@ -208,16 +208,6 @@ public:
 	                                                              vector<Identifier> edge_keys,
 	                                                              const string &vertex_alias, const string &edge_alias);
 
-	// Populate all vertex and edge tables and their alias into
-	// [alias_to_vertex_and_edge_tables], from paths information from
-	// [path_reference].
-	static void
-	PopulateGraphTableAliasMap(const CreatePropertyGraphInfo &pg_table, const unique_ptr<PathReference> &path_reference,
-	                           case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_to_vertex_and_edge_tables);
-
-	static case_insensitive_map_t<shared_ptr<PropertyGraphTable>>
-	PopulateGraphTableAliasMap(const CreatePropertyGraphInfo &pg_table, const MatchExpression &match_expr);
-
 	static PathElement *GetPathElement(const unique_ptr<PathReference> &path_reference);
 
 	static SubPath *GetSubPath(const unique_ptr<PathReference> &path_reference);
@@ -266,6 +256,8 @@ public:
 
 	static unique_ptr<ParsedExpression> AddPathQuantifierCondition(const string &prev_binding,
 	                                                               const string &next_binding,
+	                                                               const shared_ptr<PropertyGraphTable> &prev_table,
+	                                                               const shared_ptr<PropertyGraphTable> &next_table,
 	                                                               const shared_ptr<PropertyGraphTable> &edge_table,
 	                                                               const SubPath *subpath, const PathFindingCSR &csr);
 
@@ -288,6 +280,8 @@ public:
 
 	static void AddPathFinding(unique_ptr<SelectNode> &select_node, vector<unique_ptr<ParsedExpression>> &conditions,
 	                           const string &prev_binding, const string &edge_binding, const string &next_binding,
+	                           const shared_ptr<PropertyGraphTable> &prev_table,
+	                           const shared_ptr<PropertyGraphTable> &next_table,
 	                           const shared_ptr<PropertyGraphTable> &edge_table, CreatePropertyGraphInfo &pg_table,
 	                           SubPath *subpath, PGQMatchType edge_type, VertexJoinMap &vertex_joins,
 	                           PathFindingCSRs &csrs);
