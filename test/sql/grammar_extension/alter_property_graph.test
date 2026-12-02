@@ -186,6 +186,12 @@ SELECT properties, column_aliases FROM __duckpgq_internal WHERE property_graph =
 ----
 [id, age, name, name]	[id, age, name, nickname]
 
+# A property added under an alias is queried by that alias.
+query I
+SELECT n FROM GRAPH_TABLE (g MATCH (p:Person) WHERE p.nickname = 'Ann' COLUMNS (p.nickname AS n));
+----
+Ann
+
 statement error
 ALTER PROPERTY GRAPH g ALTER VERTEX TABLE person ALTER LABEL Person ADD PROPERTIES (age AS nickname);
 ----
