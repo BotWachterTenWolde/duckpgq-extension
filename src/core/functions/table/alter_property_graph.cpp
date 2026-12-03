@@ -423,7 +423,6 @@ void AlterPropertyGraphFunction::AlterPropertyGraphFunc(ClientContext &context, 
 		}
 	}
 	graph.verified = verified;
-	CreatePropertyGraphFunction::VerifyVertexKeys(context, connection, graph);
 	CreatePropertyGraphFunction::StorePropertyGraph(context, connection, graph, true);
 }
 

@@ -1,4 +1,3 @@
-#include <algorithm>
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckpgq/parser/property_graph_table.hpp"
@@ -288,7 +287,6 @@ void PropertyGraphTable::Serialize(Serializer &serializer) const {
 		serializer.WriteProperty(122, "source_pg_table", source_pg_table);
 		serializer.WriteProperty(123, "destination_pg_table", destination_pg_table);
 	}
-	serializer.WritePropertyWithDefault(124, "verified_unique_keys", verified_unique_keys);
 }
 
 shared_ptr<PropertyGraphTable> PropertyGraphTable::Deserialize(Deserializer &deserializer) {
@@ -324,7 +322,6 @@ shared_ptr<PropertyGraphTable> PropertyGraphTable::Deserialize(Deserializer &des
 		deserializer.ReadProperty(122, "source_pg_table", pg_table->source_pg_table);
 		deserializer.ReadProperty(123, "destination_pg_table", pg_table->destination_pg_table);
 	}
-	deserializer.ReadPropertyWithDefault(124, "verified_unique_keys", pg_table->verified_unique_keys);
 	return pg_table;
 }
 
@@ -380,27 +377,7 @@ shared_ptr<PropertyGraphTable> PropertyGraphTable::Copy() const {
 	for (auto &key : destination_pk) {
 		result->destination_pk.push_back(key);
 	}
-	result->verified_unique_keys = verified_unique_keys;
 	return result;
-}
-
-bool PropertyGraphTable::HasVerifiedUniqueKey(const vector<Identifier> &keys) const {
-	for (auto &unique_key : verified_unique_keys) {
-		if (unique_key.size() != keys.size()) {
-			continue;
-		}
-		bool all_found = true;
-		for (auto &key : keys) {
-			if (std::find(unique_key.begin(), unique_key.end(), key) == unique_key.end()) {
-				all_found = false;
-				break;
-			}
-		}
-		if (all_found) {
-			return true;
-		}
-	}
-	return false;
 }
 
 } // namespace duckdb

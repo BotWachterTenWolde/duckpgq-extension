@@ -1983,7 +1983,7 @@ bool VertexEliminationPlanner::TryPlanVertex(const string &vertex_alias, const V
 			return false;
 		}
 	}
-	if (!table_entry->second->HasVerifiedUniqueKey(keys) && !HasUniqueConstraint(*vertex_table, keys)) {
+	if (!HasUniqueConstraint(*vertex_table, keys)) {
 		return false;
 	}
 	// Every edge column must exist in the catalog, for the type and NOT NULL checks below.

@@ -75,8 +75,7 @@ private:
 //! left out of the FROM clause. CREATE PROPERTY GRAPH verifies that every edge key references a vertex row, which is
 //! what makes the join redundant; an edge made incomplete by later modifications is no longer dropped. A vertex is
 //! only eliminated when every reference to it is to its key, it is not a path-finding endpoint or label-inheritance
-//! check, all incident edges use the same key columns, and the key is unique: it has a PRIMARY KEY or UNIQUE
-//! constraint, or CREATE PROPERTY GRAPH found it unique in the data (PropertyGraphTable::verified_unique_keys).
+//! check, all incident edges use the same key columns, and the key has a PRIMARY KEY or UNIQUE constraint.
 class VertexEliminationPlanner {
 public:
 	static constexpr const char *SETTING_NAME = "duckpgq_vertex_join_elimination";
@@ -98,9 +97,6 @@ public:
 	//! Append the vertex-edge join conditions. For an eliminated vertex the incident edges are joined to each other
 	//! on their key columns, guarded by IS NOT NULL on the representative key when the column is nullable.
 	void EmitJoinConditions(vector<unique_ptr<ParsedExpression>> &conditions);
-
-	//! Whether keys (in any order) has a PRIMARY KEY or UNIQUE constraint on table
-	static bool HasUniqueConstraint(const TableCatalogEntry &table, const vector<Identifier> &keys);
 
 private:
 	struct EliminatedVertex {
@@ -126,6 +122,7 @@ private:
 
 	static bool SameKeySet(const vector<Identifier> &left, const vector<Identifier> &right);
 	static idx_t KeyPosition(const vector<Identifier> &keys, const Identifier &key);
+	static bool HasUniqueConstraint(const TableCatalogEntry &table, const vector<Identifier> &keys);
 	static bool IsNotNull(const TableCatalogEntry &table, const Identifier &column);
 
 	ClientContext &context;

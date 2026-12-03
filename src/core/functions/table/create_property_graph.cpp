@@ -11,7 +11,6 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckpgq/core/utils/duckpgq_sql.hpp"
-#include "duckpgq/core/functions/table/match.hpp"
 
 namespace duckdb {
 
@@ -449,43 +448,6 @@ static bool CheckEdgeKeysReferenceVertices(ClientContext &context, Connection &c
 	                          StringUtil::Join(vertex_keys, ", "));
 }
 
-//! Vertex-join elimination needs the referenced vertex key to be unique. Tables loaded with CREATE TABLE AS have no
-//! PRIMARY KEY or UNIQUE constraint, so check the data instead, in the same step as the incomplete-edge check, and
-//! record the key with the vertex table (PropertyGraphTable::verified_unique_keys). Rows with a NULL key component
-//! match no edge and are ignored, as a UNIQUE constraint does. Like the edge check, rows modified after creation are
-//! not re-checked. A key that is not unique, or a table that cannot be read, is simply not recorded: the MATCH
-//! translation then keeps the vertex join.
-static void VerifyVertexKeyUnique(ClientContext &context, Connection &connection,
-                                  const shared_ptr<PropertyGraphTable> &vertex_table_p,
-                                  const vector<Identifier> &vertex_keys) {
-	if (!vertex_table_p || vertex_keys.empty() || vertex_table_p->HasVerifiedUniqueKey(vertex_keys)) {
-		return;
-	}
-	auto vertex_entry = GetPropertyGraphTable(context, vertex_table_p);
-	if (vertex_entry && VertexEliminationPlanner::HasUniqueConstraint(*vertex_entry, vertex_keys)) {
-		return;
-	}
-	vector<string> not_null;
-	vector<string> columns;
-	for (auto &key : vertex_keys) {
-		auto column = DuckPGQSQL::Column(key, string("v"));
-		not_null.push_back(column + " IS NOT NULL");
-		columns.push_back(column);
-	}
-	std::ostringstream query;
-	query << "SELECT 1 FROM " << ResolvedTableRef(context, vertex_table_p, "v") << " WHERE "
-	      << StringUtil::Join(not_null, " AND ") << " GROUP BY " << StringUtil::Join(columns, ", ")
-	      << " HAVING count(*) > 1 LIMIT 1";
-	auto result = connection.Query(query.str());
-	if (result->HasError()) {
-		return;
-	}
-	auto chunk = result->Fetch();
-	if (!chunk || chunk->size() == 0) {
-		vertex_table_p->verified_unique_keys.push_back(vertex_keys);
-	}
-}
-
 unique_ptr<GlobalTableFunctionState>
 CreatePropertyGraphFunction::CreatePropertyGraphInit(ClientContext &context, TableFunctionInitInput &input) {
 	return make_uniq<CreatePropertyGraphGlobalData>();
@@ -522,23 +484,7 @@ void CreatePropertyGraphFunction::CreatePropertyGraphFunc(ClientContext &context
 	for (auto &edge_table : pg_info->edge_tables) {
 		pg_info->verified &= VerifyEdgeTable(context, *new_conn, edge_table);
 	}
-	for (auto &vertex_table : pg_info->vertex_tables) {
-		vertex_table->verified_unique_keys.clear();
-	}
-	VerifyVertexKeys(context, *new_conn, *pg_info);
 	StorePropertyGraph(context, *new_conn, *pg_info, replace_existing);
-}
-
-void CreatePropertyGraphFunction::VerifyVertexKeys(ClientContext &context, Connection &connection,
-                                                   CreatePropertyGraphInfo &info) {
-	if (!info.verified) {
-		return;
-	}
-	// Keys that are already recorded are skipped, so ALTER PROPERTY GRAPH only scans the keys of added edge tables.
-	for (auto &edge_table : info.edge_tables) {
-		VerifyVertexKeyUnique(context, connection, edge_table->source_pg_table, edge_table->source_pk);
-		VerifyVertexKeyUnique(context, connection, edge_table->destination_pg_table, edge_table->destination_pk);
-	}
 }
 
 bool CreatePropertyGraphFunction::VerifyEdgeTable(ClientContext &context, Connection &connection,
@@ -609,16 +555,6 @@ void CreatePropertyGraphFunction::StorePropertyGraph(ClientContext &context, Con
 		insert_info += "], "; // End of column aliases
 		insert_info += "'" + graph_catalog + "', '" + graph_schema + "', ";
 		insert_info += pg_info->verified ? "true" : "false";
-		insert_info += ", [";
-		for (idx_t i = 0; i < v_table->verified_unique_keys.size(); i++) {
-			auto &unique_key = v_table->verified_unique_keys[i];
-			insert_info += i == 0 ? "[" : ", [";
-			for (idx_t j = 0; j < unique_key.size(); j++) {
-				insert_info += (j == 0 ? "'" : ", '") + unique_key[j] + "'";
-			}
-			insert_info += "]";
-		}
-		insert_info += "]::VARCHAR[][]";
 		insert_info += "), ";
 	}
 
@@ -681,7 +617,6 @@ void CreatePropertyGraphFunction::StorePropertyGraph(ClientContext &context, Con
 		insert_info += "], "; // End of column aliases
 		insert_info += "'" + graph_catalog + "', '" + graph_schema + "', ";
 		insert_info += pg_info->verified ? "true" : "false";
-		insert_info += ", NULL"; // verified_unique_keys
 		insert_info += "), ";
 	}
 	auto insert_query = new_conn->Query(insert_info);

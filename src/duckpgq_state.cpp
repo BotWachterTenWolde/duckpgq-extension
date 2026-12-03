@@ -82,17 +82,14 @@ void DuckPGQState::CreateInternalTable(Connection &connection) {
 	                              "column_aliases varchar[], "
 	                              "graph_catalog varchar, "
 	                              "graph_schema varchar, "
-	                              "verified boolean, "
-	                              "verified_unique_keys varchar[][]"
+	                              "verified boolean"
 	                              ")");
 	if (query->HasError()) {
 		throw TransactionException(query->GetError());
 	}
 	// Databases written before graphs recorded their qualification only have the first 20 columns, and databases
-	// written before the incomplete-edge check have no verified column (NULL: not verified), nor, before the vertex key
-	// check, a verified_unique_keys column (NULL: no key verified).
-	for (auto column :
-	     {"graph_catalog VARCHAR", "graph_schema VARCHAR", "verified BOOLEAN", "verified_unique_keys VARCHAR[][]"}) {
+	// written before the incomplete-edge check have no verified column (NULL: not verified).
+	for (auto column : {"graph_catalog VARCHAR", "graph_schema VARCHAR", "verified BOOLEAN"}) {
 		auto alter =
 		    connection.Query(StringUtil::Format("ALTER TABLE __duckpgq_internal ADD COLUMN IF NOT EXISTS %s", column));
 		if (alter->HasError()) {
@@ -191,16 +188,6 @@ void DuckPGQState::ProcessPropertyGraphs(ClientContext &context, unique_ptr<Quer
 			if (chunk->ColumnCount() > 22) {
 				auto verified_value = chunk->GetValue(22, i);
 				verified = !verified_value.IsNull() && verified_value.GetValue<bool>();
-			}
-			if (is_vertex && chunk->ColumnCount() > 23) {
-				auto unique_keys_value = chunk->GetValue(23, i);
-				if (!unique_keys_value.IsNull()) {
-					for (auto &unique_key : ListValue::GetChildren(unique_keys_value)) {
-						vector<Identifier> keys;
-						ExtractListValues(unique_key, keys);
-						table->verified_unique_keys.push_back(std::move(keys));
-					}
-				}
 			}
 			QualifiedName graph_name(graph_catalog, graph_schema, Identifier(chunk->GetValue(0, i).GetValue<string>()));
 			RegisterPropertyGraph(table, ResolvePropertyGraphName(context, graph_name), is_vertex, verified);

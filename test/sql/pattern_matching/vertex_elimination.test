@@ -418,14 +418,13 @@ ORDER BY ALL;
 2
 3
 
-# Eliminated as well: Forum.id has no PRIMARY KEY or UNIQUE constraint, but CREATE PROPERTY GRAPH found it unique in
-# the data (a key with duplicates keeps its joins, see test/sql/create_pg/verified_unique_keys.test)
+# Not eliminated: the vertex key has no PRIMARY KEY or UNIQUE constraint
 query II
 EXPLAIN SELECT * FROM GRAPH_TABLE (g
     MATCH (f:Forum)-[m:hasModerator]->(p:Person)
     COLUMNS (f.id, p.id));
 ----
-physical_plan	<!REGEX>:.*main\.Forum.*
+physical_plan	<REGEX>:.*main\.Forum.*
 
 query II
 EXPLAIN SELECT * FROM GRAPH_TABLE (g
@@ -746,3 +745,43 @@ query II
 EXECUTE q('Artist');
 ----
 3	11
+
+# A vertex table created with CREATE TABLE AS has no constraint, so its joins stay; declaring the key with
+# ALTER TABLE ... ADD PRIMARY KEY after the graph exists enables elimination
+statement ok
+CREATE TABLE ctas_person AS SELECT range AS id FROM range(3);
+
+statement ok
+CREATE TABLE ctas_knows AS SELECT * FROM (VALUES (0, 1), (1, 2), (2, 0)) t(src, dst);
+
+statement ok
+CREATE PROPERTY GRAPH ctas_g VERTEX TABLES (ctas_person)
+    EDGE TABLES (ctas_knows SOURCE KEY (src) REFERENCES ctas_person (id)
+                            DESTINATION KEY (dst) REFERENCES ctas_person (id));
+
+query II
+EXPLAIN SELECT * FROM GRAPH_TABLE (ctas_g
+    MATCH (a:ctas_person)-[k:ctas_knows]->(b:ctas_person)
+    COLUMNS (a.id AS a_id, b.id AS b_id));
+----
+physical_plan	<REGEX>:.*main\.ctas_person.*
+
+statement ok
+ALTER TABLE ctas_person ADD PRIMARY KEY (id);
+
+query II
+EXPLAIN SELECT * FROM GRAPH_TABLE (ctas_g
+    MATCH (a:ctas_person)-[k:ctas_knows]->(b:ctas_person)
+    COLUMNS (a.id AS a_id, b.id AS b_id));
+----
+physical_plan	<!REGEX>:.*main\.ctas_person.*
+
+query II
+SELECT * FROM GRAPH_TABLE (ctas_g
+    MATCH (a:ctas_person)-[k:ctas_knows]->(b:ctas_person)
+    COLUMNS (a.id AS a_id, b.id AS b_id))
+ORDER BY ALL;
+----
+0	1
+1	2
+2	0

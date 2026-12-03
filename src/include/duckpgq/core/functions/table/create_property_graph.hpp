@@ -70,10 +70,6 @@ public:
 	static bool VerifyEdgeTable(ClientContext &context, Connection &connection,
 	                            const shared_ptr<PropertyGraphTable> &edge_table);
 
-	//! For a verified graph, checks each vertex key referenced by an edge table that has no constraint and is not yet
-	//! recorded, and records it in PropertyGraphTable::verified_unique_keys when the data is unique.
-	static void VerifyVertexKeys(ClientContext &context, Connection &connection, CreatePropertyGraphInfo &info);
-
 	//! Registers the graph in every connection and persists it in __duckpgq_internal, replacing the stored rows of a
 	//! graph with the same name when [replace_existing] is set.
 	static void StorePropertyGraph(ClientContext &context, Connection &connection, CreatePropertyGraphInfo &info,
