@@ -227,22 +227,22 @@ unique_ptr<FunctionData> CreatePropertyGraphFunction::CreatePropertyGraphBind(Cl
 		return {};
 	}
 	auto &duckpgq_parse_data = parse_data->Cast<DuckPGQParseData>();
-	auto statement = dynamic_cast<CreateStatement *>(duckpgq_parse_data.statement.get());
-	auto info = dynamic_cast<CreatePropertyGraphInfo *>(statement->info.get());
+	auto &statement = duckpgq_parse_data.statement->Cast<CreateStatement>();
+	auto &info = statement.info->Cast<CreatePropertyGraphInfo>();
 	// Record where the graph lives so qualified references can be checked; the schema must exist like for a table.
-	auto graph_name = DuckPGQState::ResolvePropertyGraphName(context, info->GetQualifiedName());
+	auto graph_name = DuckPGQState::ResolvePropertyGraphName(context, info.GetQualifiedName());
 	Catalog::GetSchema(context, graph_name.Catalog(), graph_name.Schema());
-	info->SetQualifiedName(graph_name);
-	auto pg_table = duckpgq_state->registered_property_graphs.find(info->property_graph_name);
+	info.SetQualifiedName(graph_name);
+	auto pg_table = duckpgq_state->registered_property_graphs.find(info.property_graph_name);
 
 	if (pg_table != duckpgq_state->registered_property_graphs.end() &&
-	    info->on_conflict == OnCreateConflict::ERROR_ON_CONFLICT) {
+	    info.on_conflict == OnCreateConflict::ERROR_ON_CONFLICT) {
 		throw Exception(ExceptionType::INVALID,
-		                "Property graph table with name " + info->property_graph_name + " already exists");
+		                "Property graph table with name " + info.property_graph_name + " already exists");
 	}
 
-	ValidateTables(context, *info, info->vertex_tables, info->edge_tables);
-	return make_uniq<CreatePropertyGraphBindData>(std::move(parse_data), *info);
+	ValidateTables(context, info, info.vertex_tables, info.edge_tables);
+	return make_uniq<CreatePropertyGraphBindData>(std::move(parse_data), info);
 }
 
 void CreatePropertyGraphFunction::ValidateTables(ClientContext &context, CreatePropertyGraphInfo &info,
