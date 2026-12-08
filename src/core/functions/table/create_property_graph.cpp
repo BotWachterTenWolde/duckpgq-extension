@@ -221,7 +221,9 @@ unique_ptr<FunctionData> CreatePropertyGraphFunction::CreatePropertyGraphBind(Cl
 	return_types.emplace_back(LogicalType::BOOLEAN);
 	auto duckpgq_state = GetDuckPGQState(context);
 
-	const auto duckpgq_parse_data = dynamic_cast<DuckPGQParseData *>(duckpgq_state->parse_data.get());
+	// The bind data takes the statement: the connection's parse data is replaced by the next statement it plans.
+	auto parse_data = std::move(duckpgq_state->parse_data);
+	const auto duckpgq_parse_data = dynamic_cast<DuckPGQParseData *>(parse_data.get());
 
 	if (!duckpgq_parse_data) {
 		return {};
@@ -241,7 +243,7 @@ unique_ptr<FunctionData> CreatePropertyGraphFunction::CreatePropertyGraphBind(Cl
 	}
 
 	ValidateTables(context, *info, info->vertex_tables, info->edge_tables);
-	return make_uniq<CreatePropertyGraphBindData>(info);
+	return make_uniq<CreatePropertyGraphBindData>(std::move(parse_data), *info);
 }
 
 void CreatePropertyGraphFunction::ValidateTables(ClientContext &context, CreatePropertyGraphInfo &info,
