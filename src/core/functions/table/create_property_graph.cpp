@@ -223,12 +223,11 @@ unique_ptr<FunctionData> CreatePropertyGraphFunction::CreatePropertyGraphBind(Cl
 
 	// The bind data takes the statement: the connection's parse data is replaced by the next statement it plans.
 	auto parse_data = std::move(duckpgq_state->parse_data);
-	const auto duckpgq_parse_data = dynamic_cast<DuckPGQParseData *>(parse_data.get());
-
-	if (!duckpgq_parse_data) {
+	if (!parse_data) {
 		return {};
 	}
-	auto statement = dynamic_cast<CreateStatement *>(duckpgq_parse_data->statement.get());
+	auto &duckpgq_parse_data = parse_data->Cast<DuckPGQParseData>();
+	auto statement = dynamic_cast<CreateStatement *>(duckpgq_parse_data.statement.get());
 	auto info = dynamic_cast<CreatePropertyGraphInfo *>(statement->info.get());
 	// Record where the graph lives so qualified references can be checked; the schema must exist like for a table.
 	auto graph_name = DuckPGQState::ResolvePropertyGraphName(context, info->GetQualifiedName());
