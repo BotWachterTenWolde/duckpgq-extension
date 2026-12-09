@@ -1,0 +1,236 @@
+#include "duckdb/common/operator/add.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckpgq/common.hpp"
+#include "duckpgq/core/utils/compressed_sparse_row.hpp"
+#include <duckpgq/core/functions/scalar.hpp>
+#include <duckpgq/core/utils/duckpgq_utils.hpp>
+#include <duckpgq_extension.hpp>
+
+#include <cmath>
+#include <functional>
+#include <queue>
+
+namespace duckdb {
+
+//! The distances from one source vertex, shared by all copies of the bind data so that the search runs once per query.
+struct DijkstraState {
+	mutex lock;
+	bool computed = false;
+	int64_t source = -1;
+	//! Per vertex: whether the source reaches it, and the length of the cheapest path to it.
+	vector<bool> reached;
+	vector<int64_t> dist_bigint;
+	vector<double> dist_double;
+};
+
+struct DijkstraFunctionData final : FunctionData {
+	DijkstraFunctionData(ClientContext &context, int32_t csr_id, bool integer_weights, shared_ptr<DijkstraState> state)
+	    : context(context), csr_id(csr_id), integer_weights(integer_weights), state(std::move(state)) {
+	}
+
+	unique_ptr<FunctionData> Copy() const override {
+		return make_uniq<DijkstraFunctionData>(context, csr_id, integer_weights, state);
+	}
+	bool Equals(const FunctionData &other_p) const override {
+		auto &other = other_p.Cast<DijkstraFunctionData>();
+		return csr_id == other.csr_id && integer_weights == other.integer_weights;
+	}
+
+	ClientContext &context;
+	int32_t csr_id;
+	bool integer_weights;
+	shared_ptr<DijkstraState> state;
+};
+
+static unique_ptr<FunctionData> DijkstraBind(BindScalarFunctionInput &input) {
+	auto &context = input.GetClientContext();
+	auto &arguments = input.GetArguments();
+	if (!arguments[0]->IsFoldable()) {
+		throw InvalidInputException("Id must be constant.");
+	}
+	if (!arguments[3]->IsFoldable()) {
+		throw InvalidInputException("The weight type of dijkstra must be constant.");
+	}
+	auto csr_id = ExpressionExecutor::EvaluateScalar(context, *arguments[0]).GetValue<int32_t>();
+	auto integer_weights = ExpressionExecutor::EvaluateScalar(context, *arguments[3]).GetValue<bool>();
+	input.GetBoundFunction().SetReturnType(integer_weights ? LogicalType::BIGINT : LogicalType::DOUBLE);
+	GetDuckPGQState(context)->csr_to_delete.insert(csr_id);
+	return make_uniq<DijkstraFunctionData>(context, csr_id, integer_weights, make_shared_ptr<DijkstraState>());
+}
+
+static void CheckWeights(const vector<int64_t> &weights) {
+	for (auto weight : weights) {
+		if (weight < 0) {
+			throw InvalidInputException("dijkstra requires non-negative edge weights, found the weight %lld",
+			                            (long long)weight);
+		}
+	}
+}
+
+static void CheckWeights(const vector<double> &weights) {
+	for (auto weight : weights) {
+		// The negated comparison also rejects NaN.
+		if (!(weight >= 0)) {
+			throw InvalidInputException("dijkstra requires non-negative edge weights, found the weight %s",
+			                            std::to_string(weight));
+		}
+	}
+}
+
+static bool AddDistance(int64_t left, int64_t right, int64_t &result) {
+	if (!TryAddOperator::Operation<int64_t, int64_t, int64_t>(left, right, result)) {
+		throw OutOfRangeException("dijkstra: the length of a path overflows BIGINT");
+	}
+	return true;
+}
+
+static bool AddDistance(double left, double right, double &result) {
+	result = left + right;
+	return true;
+}
+
+//! Dijkstra's algorithm with a binary heap. Entries that a shorter distance has superseded are skipped when popped.
+template <class T>
+static void RunDijkstra(const CSR &csr, int64_t vertex_count, int64_t source, const vector<T> &weights,
+                        vector<bool> &reached, vector<T> &dist) {
+	CheckWeights(weights);
+	reached.assign(vertex_count, false);
+	dist.assign(vertex_count, T(0));
+	vector<bool> settled(vertex_count, false);
+	using entry_t = std::pair<T, int64_t>;
+	std::priority_queue<entry_t, vector<entry_t>, std::greater<entry_t>> queue;
+	reached[source] = true;
+	queue.emplace(T(0), source);
+	while (!queue.empty()) {
+		auto top = queue.top();
+		queue.pop();
+		auto vertex = top.second;
+		if (settled[vertex]) {
+			continue;
+		}
+		settled[vertex] = true;
+		for (int64_t index = csr.v[vertex]; index < csr.v[vertex + 1]; index++) {
+			auto neighbour = csr.e[index];
+			if (settled[neighbour]) {
+				continue;
+			}
+			T candidate;
+			AddDistance(top.first, weights[index], candidate);
+			if (!reached[neighbour] || candidate < dist[neighbour]) {
+				reached[neighbour] = true;
+				dist[neighbour] = candidate;
+				queue.emplace(candidate, neighbour);
+			}
+		}
+	}
+}
+
+static void ComputeDistances(DuckPGQState &duckpgq_state, const DijkstraFunctionData &info, int64_t source) {
+	auto &state = *info.state;
+	CSR *csr = nullptr;
+	{
+		lock_guard<mutex> csr_lock(duckpgq_state.csr_lock);
+		auto entry = duckpgq_state.csr_list.find(info.csr_id);
+		if (entry != duckpgq_state.csr_list.end()) {
+			csr = entry->second.get();
+		}
+	}
+	state.source = source;
+	state.computed = true;
+	if (!csr || !csr->initialized_e) {
+		// create_csr_edge never ran a row: the edge table has no edge with a weight, so the source reaches only itself.
+		state.reached.assign(source + 1, false);
+		state.reached[source] = true;
+		state.dist_bigint.assign(source + 1, 0);
+		state.dist_double.assign(source + 1, 0);
+		return;
+	}
+	auto vertex_count = static_cast<int64_t>(csr->vsize) - 2;
+	if (source < 0 || source >= vertex_count) {
+		throw InvalidInputException("dijkstra: source vertex %lld is outside the vertex range", (long long)source);
+	}
+	if (info.integer_weights) {
+		if (csr->w.size() != csr->e.size()) {
+			throw InternalException("dijkstra: the CSR has no integer weight for every edge");
+		}
+		RunDijkstra<int64_t>(*csr, vertex_count, source, csr->w, state.reached, state.dist_bigint);
+	} else {
+		if (csr->w_double.size() != csr->e.size()) {
+			throw InternalException("dijkstra: the CSR has no floating-point weight for every edge");
+		}
+		RunDijkstra<double>(*csr, vertex_count, source, csr->w_double, state.reached, state.dist_double);
+	}
+}
+
+template <class T>
+static void WriteDistances(const DijkstraState &state, const vector<T> &dist, Vector &vertices, idx_t count,
+                           Vector &result) {
+	UnifiedVectorFormat vertex_data;
+	vertices.ToUnifiedFormat(count, vertex_data);
+	auto vertex_values = UnifiedVectorFormat::GetData<int64_t>(vertex_data);
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto result_data = FlatVector::GetDataMutable<T>(result);
+	auto &result_validity = FlatVector::ValidityMutable(result);
+	for (idx_t i = 0; i < count; i++) {
+		auto index = vertex_data.sel->get_index(i);
+		if (!vertex_data.validity.RowIsValid(index)) {
+			result_validity.SetInvalid(i);
+			continue;
+		}
+		auto vertex = vertex_values[index];
+		if (vertex < 0 || vertex >= static_cast<int64_t>(state.reached.size()) || !state.reached[vertex]) {
+			result_validity.SetInvalid(i);
+			continue;
+		}
+		result_data[i] = dist[vertex];
+	}
+}
+
+//! dijkstra(csr_id, source rowid, vertex rowid, integer_weights): the length of the cheapest path from the source to
+//! the vertex in the weighted CSR, or NULL when there is none.
+static void DijkstraFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
+	auto &info = func_expr.BindInfo()->Cast<DijkstraFunctionData>();
+	auto duckpgq_state = GetDuckPGQState(info.context);
+
+	UnifiedVectorFormat source_data;
+	args.data[1].ToUnifiedFormat(args.size(), source_data);
+	auto source_values = UnifiedVectorFormat::GetData<int64_t>(source_data);
+
+	auto &search = *info.state;
+	lock_guard<mutex> guard(search.lock);
+	for (idx_t i = 0; i < args.size(); i++) {
+		auto index = source_data.sel->get_index(i);
+		if (!source_data.validity.RowIsValid(index)) {
+			throw InvalidInputException("dijkstra: the source vertex does not exist");
+		}
+		auto source = source_values[index];
+		if (!search.computed || search.source != source) {
+			if (search.computed) {
+				throw InvalidInputException("dijkstra: the source vertex must be the same for every row");
+			}
+			ComputeDistances(*duckpgq_state, info, source);
+		}
+	}
+	if (info.integer_weights) {
+		WriteDistances<int64_t>(search, search.dist_bigint, args.data[2], args.size(), result);
+	} else {
+		WriteDistances<double>(search, search.dist_double, args.data[2], args.size(), result);
+	}
+	duckpgq_state->csr_to_delete.insert(info.csr_id);
+}
+
+//------------------------------------------------------------------------------
+// Register functions
+//------------------------------------------------------------------------------
+void CoreScalarFunctions::RegisterDijkstraScalarFunction(ExtensionLoader &loader) {
+	ScalarFunction function("dijkstra",
+	                        {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BOOLEAN},
+	                        LogicalType::ANY, DijkstraFunction, DijkstraBind);
+	// Negative weights, an unknown source and an overflowing path length are reported as errors.
+	function.SetFallible();
+	loader.RegisterFunction(function);
+}
+
+} // namespace duckdb
