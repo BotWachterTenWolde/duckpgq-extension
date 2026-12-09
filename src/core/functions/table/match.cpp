@@ -2067,8 +2067,6 @@ static vector<unique_ptr<MatchExpression>> PGQExpandLabelDisjunctions(MatchExpre
 //------------------------------------------------------------------------------
 // ELEMENT_ID and MATCHNUM
 //------------------------------------------------------------------------------
-namespace {
-
 // How an element variable of the MATCH is bound, as far as ELEMENT_ID (6.6) is concerned.
 struct PGQElementBinding {
 	//! Bound to one element per match. The variable of a quantified edge is a group variable instead.
@@ -2085,8 +2083,8 @@ struct PGQMatchFunctionContext {
 	string matchnum_sql;
 };
 
-void PGQCollectElementBindings(const vector<unique_ptr<PathReference>> &path_list, PGQMatchFunctionContext &context,
-                               bool in_quantifier) {
+static void PGQCollectElementBindings(const vector<unique_ptr<PathReference>> &path_list,
+                                      PGQMatchFunctionContext &context, bool in_quantifier) {
 	for (auto &path_reference : path_list) {
 		if (path_reference->path_reference_type == PGQPathReferenceType::PATH_ELEMENT) {
 			auto &element = path_reference->Cast<PathElement>();
@@ -2110,7 +2108,7 @@ void PGQCollectElementBindings(const vector<unique_ptr<PathReference>> &path_lis
 
 // ELEMENT_ID(x) of the element variable x: the element table's main label and the element's rowid, which together
 // identify the element within the property graph. NULL when x is not bound, on the optional side of `?`.
-unique_ptr<ParsedExpression> PGQElementIdExpression(const string &variable, const PropertyGraphTable &table) {
+static unique_ptr<ParsedExpression> PGQElementIdExpression(const string &variable, const PropertyGraphTable &table) {
 	auto rowid = DuckPGQSQL::Column(string("rowid"), variable);
 	return DuckPGQSQL::ParseExpression("CASE WHEN " + rowid + " IS NULL THEN NULL ELSE struct_pack(label := " +
 	                                       DuckPGQSQL::StringLiteral(table.main_label) + ", rowid := " + rowid +
@@ -2118,88 +2116,106 @@ unique_ptr<ParsedExpression> PGQElementIdExpression(const string &variable, cons
 	                                   "DuckPGQ MATCH element_id");
 }
 
+// Replaces [expression] with [replacement], keeping the alias of the function call it replaces. Without one, a whole
+// column of the COLUMNS clause ([top_level]) is named [default_alias].
+static void PGQReplaceMatchFunction(unique_ptr<ParsedExpression> &expression, unique_ptr<ParsedExpression> replacement,
+                                    bool top_level, const string &default_alias) {
+	auto alias = expression->GetAlias().GetIdentifierName();
+	expression = std::move(replacement);
+	if (!alias.empty()) {
+		SetExpressionAlias(*expression, alias);
+	} else if (top_level) {
+		SetExpressionAlias(*expression, default_alias);
+	}
+}
+
+// Rewrites the call MATCHNUM() in [expression]; see PGQRewriteMatchFunctions for the flags.
+static void PGQRewriteMatchnum(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
+                               bool column, bool top_level) {
+	auto &function = expression->Cast<FunctionExpression>();
+	if (!function.GetArgumentsMutable().empty()) {
+		throw BinderException("MATCHNUM() takes no arguments");
+	}
+	// 6.7: the match number is a property of a whole match, available only in the COLUMNS clause.
+	if (!column) {
+		throw BinderException("MATCHNUM() can only be used in the COLUMNS clause of GRAPH_TABLE");
+	}
+	PGQReplaceMatchFunction(expression, DuckPGQSQL::ParseExpression(context.matchnum_sql, "DuckPGQ MATCH matchnum"),
+	                        top_level, "matchnum()");
+}
+
+// Rewrites the call ELEMENT_ID(<variable>) in [expression]; see PGQRewriteMatchFunctions for the flags.
+static void PGQRewriteElementId(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
+                                bool column, bool top_level, const string &local_edge) {
+	auto &arguments = expression->Cast<FunctionExpression>().GetArgumentsMutable();
+	if (arguments.size() != 1 ||
+	    arguments[0].GetExpressionMutable()->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+		throw BinderException("element_id takes one argument, an element variable or a path variable");
+	}
+	auto &variable_ref = arguments[0].GetExpressionMutable()->Cast<ColumnRefExpression>();
+	if (variable_ref.ColumnNames().size() != 1) {
+		throw BinderException("element_id takes one argument, an element variable or a path variable");
+	}
+	auto variable = variable_ref.ColumnNames()[0].GetIdentifierName();
+	if (context.path_variables.count(variable)) {
+		// The path form is a DuckDB extension, translated by CheckNamedSubpath for a whole column only.
+		if (!top_level || !column) {
+			throw NotImplementedException("element_id(%s) of the path variable %s is only supported as a whole "
+			                              "column of the COLUMNS clause",
+			                              variable, variable);
+		}
+		return;
+	}
+	auto table = context.element_tables->find(variable);
+	auto binding = context.element_bindings.find(variable);
+	if (table == context.element_tables->end() || binding == context.element_bindings.end()) {
+		throw BinderException("element_id(%s): %s is neither an element variable nor a path variable of the MATCH",
+		                      variable, variable);
+	}
+	if (!binding->second.singleton && !StringUtil::CIEquals(variable, local_edge)) {
+		throw BinderException("element_id(%s): %s is the variable of a quantified edge, which is bound to a list "
+		                      "of edges; element_id needs a variable bound to one element",
+		                      variable, variable);
+	}
+	if (binding->second.undirected_edge) {
+		throw NotImplementedException("element_id(%s) of the undirected edge %s is not supported yet", variable,
+		                              variable);
+	}
+	PGQReplaceMatchFunction(expression, PGQElementIdExpression(variable, *table->second), top_level,
+	                        "element_id(" + variable + ")");
+}
+
 // Rewrites ELEMENT_ID(<element variable>) and MATCHNUM() in [expression]. [column] is set for an expression of the
 // COLUMNS clause, [top_level] for the whole expression of a column. Inside the WHERE of a quantified edge,
 // [local_edge] is that edge's variable, which there denotes the one edge the WHERE is evaluated for.
-void PGQRewriteMatchFunctions(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
-                              bool column, bool top_level, const string &local_edge) {
+static void PGQRewriteMatchFunctions(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
+                                     bool column, bool top_level, const string &local_edge) {
 	if (!expression) {
 		return;
 	}
-	if (expression->GetExpressionClass() == ExpressionClass::FUNCTION) {
-		auto &function = expression->Cast<FunctionExpression>();
-		auto function_name = StringUtil::Lower(function.FunctionName().GetIdentifierName());
-		if (function_name == "matchnum" && !context.matchnum_sql.empty()) {
-			if (!function.GetArgumentsMutable().empty()) {
-				throw BinderException("MATCHNUM() takes no arguments");
-			}
-			// 6.7: the match number is a property of a whole match, available only in the COLUMNS clause.
-			if (!column) {
-				throw BinderException("MATCHNUM() can only be used in the COLUMNS clause of GRAPH_TABLE");
-			}
-			auto alias = function.GetAlias().GetIdentifierName();
-			expression = DuckPGQSQL::ParseExpression(context.matchnum_sql, "DuckPGQ MATCH matchnum");
-			if (!alias.empty()) {
-				SetExpressionAlias(*expression, alias);
-			} else if (top_level) {
-				SetExpressionAlias(*expression, "matchnum()");
-			}
-			return;
-		}
-		if (function_name == "element_id" && context.element_tables) {
-			auto &arguments = function.GetArgumentsMutable();
-			const ColumnRefExpression *variable_ref = nullptr;
-			if (arguments.size() == 1 &&
-			    arguments[0].GetExpressionMutable()->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
-				variable_ref = &arguments[0].GetExpressionMutable()->Cast<ColumnRefExpression>();
-			}
-			if (!variable_ref || variable_ref->ColumnNames().size() != 1) {
-				throw BinderException("element_id takes one argument, an element variable or a path variable");
-			}
-			auto variable = variable_ref->ColumnNames()[0].GetIdentifierName();
-			if (context.path_variables.count(variable)) {
-				// The path form is a DuckDB extension, translated by CheckNamedSubpath for a whole column only.
-				if (!top_level || !column) {
-					throw NotImplementedException("element_id(%s) of the path variable %s is only supported as a whole "
-					                              "column of the COLUMNS clause",
-					                              variable, variable);
-				}
-				return;
-			}
-			auto table = context.element_tables->find(variable);
-			auto binding = context.element_bindings.find(variable);
-			if (table == context.element_tables->end() || binding == context.element_bindings.end()) {
-				throw BinderException("element_id(%s): %s is neither an element variable nor a path variable of the "
-				                      "MATCH",
-				                      variable, variable);
-			}
-			const bool local = StringUtil::CIEquals(variable, local_edge);
-			if (!binding->second.singleton && !local) {
-				throw BinderException(
-				    "element_id(%s): %s is the variable of a quantified edge, which is bound to a list "
-				    "of edges; element_id needs a variable bound to one element",
-				    variable, variable);
-			}
-			if (binding->second.undirected_edge) {
-				throw NotImplementedException("element_id(%s) of the undirected edge %s is not supported yet", variable,
-				                              variable);
-			}
-			auto alias = function.GetAlias().GetIdentifierName();
-			expression = PGQElementIdExpression(variable, *table->second);
-			if (!alias.empty()) {
-				SetExpressionAlias(*expression, alias);
-			} else if (top_level) {
-				SetExpressionAlias(*expression, "element_id(" + variable + ")");
-			}
-			return;
-		}
+	auto recurse = [&]() {
+		ParsedExpressionIterator::EnumerateChildren(*expression, [&](unique_ptr<ParsedExpression> &child) {
+			PGQRewriteMatchFunctions(child, context, column, false, local_edge);
+		});
+	};
+	if (expression->GetExpressionClass() != ExpressionClass::FUNCTION) {
+		recurse();
+		return;
 	}
-	ParsedExpressionIterator::EnumerateChildren(*expression, [&](unique_ptr<ParsedExpression> &child) {
-		PGQRewriteMatchFunctions(child, context, column, false, local_edge);
-	});
+	auto function_name = StringUtil::Lower(expression->Cast<FunctionExpression>().FunctionName().GetIdentifierName());
+	if (function_name == "matchnum" && !context.matchnum_sql.empty()) {
+		PGQRewriteMatchnum(expression, context, column, top_level);
+		return;
+	}
+	if (function_name == "element_id" && context.element_tables) {
+		PGQRewriteElementId(expression, context, column, top_level, local_edge);
+		return;
+	}
+	recurse();
 }
 
-void PGQRewriteMatchFunctions(vector<unique_ptr<PathReference>> &path_list, const PGQMatchFunctionContext &context) {
+static void PGQRewriteMatchFunctions(vector<unique_ptr<PathReference>> &path_list,
+                                     const PGQMatchFunctionContext &context) {
 	for (auto &path_reference : path_list) {
 		if (path_reference->path_reference_type != PGQPathReferenceType::SUBPATH) {
 			continue;
@@ -2216,7 +2232,7 @@ void PGQRewriteMatchFunctions(vector<unique_ptr<PathReference>> &path_list, cons
 }
 
 // Rewrites ELEMENT_ID and MATCHNUM in every expression of [ref].
-void PGQRewriteMatchFunctions(MatchExpression &ref, const PGQMatchFunctionContext &context) {
+static void PGQRewriteMatchFunctions(MatchExpression &ref, const PGQMatchFunctionContext &context) {
 	for (auto &path_pattern : ref.path_patterns) {
 		PGQRewriteMatchFunctions(path_pattern->path_elements, context);
 	}
@@ -2228,14 +2244,12 @@ void PGQRewriteMatchFunctions(MatchExpression &ref, const PGQMatchFunctionContex
 
 // MATCHNUM() (6.7): a number unique per match within the GRAPH_TABLE. With label disjunctions the matches are the
 // union of [branch_count] translations, so the row number of each is spread over its own residue class.
-string PGQMatchNumberSQL(idx_t branch_idx, idx_t branch_count) {
+static string PGQMatchNumberSQL(idx_t branch_idx, idx_t branch_count) {
 	if (branch_count <= 1) {
 		return "row_number() OVER ()";
 	}
 	return "(row_number() OVER () - 1) * " + std::to_string(branch_count) + " + " + std::to_string(branch_idx + 1);
 }
-
-} // namespace
 
 unique_ptr<TableRef> PGQMatchFunction::MatchBindReplace(ClientContext &context, TableFunctionBindInput &bind_input) {
 	auto duckpgq_state = GetDuckPGQState(context);
