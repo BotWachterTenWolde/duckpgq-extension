@@ -59,8 +59,7 @@ static unique_ptr<FunctionData> DijkstraBind(BindScalarFunctionInput &input) {
 static void CheckWeights(const vector<int64_t> &weights) {
 	for (auto weight : weights) {
 		if (weight < 0) {
-			throw InvalidInputException("dijkstra requires non-negative edge weights, found the weight %lld",
-			                            (long long)weight);
+			throw InvalidInputException("dijkstra requires non-negative edge weights, found the weight %d", weight);
 		}
 	}
 }
@@ -153,7 +152,7 @@ static void ComputeDistances(DuckPGQState &duckpgq_state, const DijkstraFunction
 	}
 	auto vertex_count = static_cast<int64_t>(csr->vsize) - 2;
 	if (source < 0 || source >= vertex_count) {
-		throw InvalidInputException("dijkstra: source vertex %lld is outside the vertex range", (long long)source);
+		throw InvalidInputException("dijkstra: source vertex %d is outside the vertex range", source);
 	}
 	if (info.integer_weights) {
 		if (csr->w.size() != csr->e.size()) {
@@ -172,7 +171,7 @@ template <class T>
 static void WriteDistances(const DijkstraState &state, const vector<T> &dist, Vector &vertices, idx_t count,
                            Vector &result) {
 	UnifiedVectorFormat vertex_data;
-	vertices.ToUnifiedFormat(count, vertex_data);
+	vertices.ToUnifiedFormat(vertex_data);
 	auto vertex_values = UnifiedVectorFormat::GetData<int64_t>(vertex_data);
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = FlatVector::GetDataMutable<T>(result);
@@ -200,7 +199,7 @@ static void DijkstraFunction(DataChunk &args, ExpressionState &state, Vector &re
 	auto duckpgq_state = GetDuckPGQState(info.context);
 
 	UnifiedVectorFormat source_data;
-	args.data[1].ToUnifiedFormat(args.size(), source_data);
+	args.data[1].ToUnifiedFormat(source_data);
 	auto source_values = UnifiedVectorFormat::GetData<int64_t>(source_data);
 
 	auto &search = *info.state;
