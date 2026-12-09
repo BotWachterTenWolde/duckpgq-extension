@@ -381,10 +381,9 @@ vector<FactorizedMultiplicity> FactorizedJoinOptimizer::FactorizeJoin(unique_ptr
 	auto &join = op->Cast<LogicalComparisonJoin>();
 	// A row of the preserved side of an outer join without a match is emitted once, with NULLs for the other side;
 	// the multiplicities of the other side are NULL there and count as 1
-	idx_t nullable_side;
+	optional_idx nullable_side;
 	switch (join.join_type) {
 	case JoinType::INNER:
-		nullable_side = DConstants::INVALID_INDEX;
 		break;
 	case JoinType::LEFT:
 		nullable_side = 1;
@@ -436,7 +435,7 @@ vector<FactorizedMultiplicity> FactorizedJoinOptimizer::FactorizeJoin(unique_ptr
 	}
 
 	// The operator only emits keys found on both sides
-	if (use_operator && nullable_side == DConstants::INVALID_INDEX && aggregate_side[0] && aggregate_side[1]) {
+	if (use_operator && !nullable_side.IsValid() && aggregate_side[0] && aggregate_side[1]) {
 		return FactorizeBothSides(op, key_bindings, key_estimate);
 	}
 
@@ -452,7 +451,7 @@ vector<FactorizedMultiplicity> FactorizedJoinOptimizer::FactorizeJoin(unique_ptr
 			auto inner = Factorize(child, child_required);
 			remapper.Rebuild(*child, inner);
 			for (auto &multiplicity : inner) {
-				multiplicity.null_is_one = multiplicity.null_is_one || side == nullable_side;
+				multiplicity.null_is_one = multiplicity.null_is_one || nullable_side == side;
 				result.push_back(multiplicity);
 			}
 			continue;
@@ -477,7 +476,7 @@ vector<FactorizedMultiplicity> FactorizedJoinOptimizer::FactorizeJoin(unique_ptr
 		}
 		child = std::move(aggregate);
 		remapper.Rebuild(*child, {multiplicity});
-		multiplicity.null_is_one = side == nullable_side;
+		multiplicity.null_is_one = nullable_side == side;
 		result.push_back(multiplicity);
 	}
 	return result;
