@@ -1,4 +1,5 @@
 #include "duckdb/common/operator/add.hpp"
+#include "duckdb/common/queue.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckpgq/common.hpp"
@@ -6,10 +7,6 @@
 #include <duckpgq/core/functions/scalar.hpp>
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
 #include <duckpgq_extension.hpp>
-
-#include <cmath>
-#include <functional>
-#include <queue>
 
 namespace duckdb {
 
@@ -90,6 +87,14 @@ static bool AddDistance(double left, double right, double &result) {
 	return true;
 }
 
+//! Orders heap entries so that the one with the smallest distance is on top.
+template <class T>
+struct DijkstraEntryGreater {
+	bool operator()(const pair<T, int64_t> &left, const pair<T, int64_t> &right) const {
+		return left > right;
+	}
+};
+
 //! Dijkstra's algorithm with a binary heap. Entries that a shorter distance has superseded are skipped when popped.
 template <class T>
 static void RunDijkstra(const CSR &csr, int64_t vertex_count, int64_t source, const vector<T> &weights,
@@ -98,8 +103,8 @@ static void RunDijkstra(const CSR &csr, int64_t vertex_count, int64_t source, co
 	reached.assign(vertex_count, false);
 	dist.assign(vertex_count, T(0));
 	vector<bool> settled(vertex_count, false);
-	using entry_t = std::pair<T, int64_t>;
-	std::priority_queue<entry_t, vector<entry_t>, std::greater<entry_t>> queue;
+	using entry_t = pair<T, int64_t>;
+	std::priority_queue<entry_t, vector<entry_t>, DijkstraEntryGreater<T>> queue;
 	reached[source] = true;
 	queue.emplace(T(0), source);
 	while (!queue.empty()) {
