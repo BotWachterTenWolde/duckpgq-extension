@@ -140,6 +140,30 @@ SELECT count(*), count(DISTINCT componentId) FROM strongly_connected_component(b
 ----
 200000	200000
 
+# Planted components: 4000 cycles of 50 vertices, plus 400000 random edges that only go from a lower to a higher
+# cycle, so they create no new cycle. The components are exactly the cycles, each with its lowest id.
+statement ok
+CREATE TABLE planted AS
+  SELECT id AS src, (id // 50) * 50 + (id % 50 + 1) % 50 AS dst FROM Node
+  UNION ALL
+  SELECT least(a, b) * 50 + hash(4 * i + 2) % 50, greatest(a, b) * 50 + hash(4 * i + 3) % 50
+  FROM (SELECT range AS i, (hash(4 * range) % 4000)::BIGINT AS a, (hash(4 * range + 1) % 4000)::BIGINT AS b
+        FROM range(400000))
+  WHERE a <> b;
+
+statement ok
+CREATE PROPERTY GRAPH pg_planted
+VERTEX TABLES (Node)
+EDGE TABLES (
+   planted SOURCE KEY (src) REFERENCES Node (id) DESTINATION KEY (dst) REFERENCES Node (id)
+);
+
+query III
+SELECT count(*), count(DISTINCT componentId), count(*) FILTER (WHERE componentId <> (id // 50) * 50)
+FROM strongly_connected_component(pg_planted, node, planted);
+----
+200000	4000	0
+
 # Edges between two different vertex tables are rejected
 statement ok
 CREATE TABLE Company(id BIGINT);
