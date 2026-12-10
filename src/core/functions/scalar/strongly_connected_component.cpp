@@ -3,8 +3,6 @@
 #include <duckpgq/core/functions/function_data/strongly_connected_component_function_data.hpp>
 #include <duckpgq/core/functions/scalar.hpp>
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
-#include <utility>
-#include <vector>
 
 namespace duckdb {
 
