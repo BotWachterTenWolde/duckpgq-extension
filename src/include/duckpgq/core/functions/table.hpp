@@ -14,6 +14,7 @@ struct CoreTableFunctions {
 		RegisterSummarizePropertyGraphTableFunction(loader);
 		RegisterWeaklyConnectedComponentTableFunction(loader);
 		RegisterPageRankTableFunction(loader);
+		RegisterPropertyGraphElementsTableFunction(loader);
 	}
 
 private:
@@ -26,6 +27,7 @@ private:
 	static void RegisterWeaklyConnectedComponentTableFunction(ExtensionLoader &loader);
 	static void RegisterPageRankTableFunction(ExtensionLoader &loader);
 	static void RegisterSummarizePropertyGraphTableFunction(ExtensionLoader &loader);
+	static void RegisterPropertyGraphElementsTableFunction(ExtensionLoader &loader);
 };
 
 } // namespace duckdb
