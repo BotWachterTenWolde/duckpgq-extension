@@ -209,6 +209,33 @@ SELECT count(*), count(DISTINCT community), count(DISTINCT id // 100 || '-' || c
 ----
 3000	30	30
 
+# max_execution_time holds inside leiden: on this graph building the CSR takes about 0.2 s and leiden about 0.5 s more,
+# so the limit is reached while leiden runs
+statement ok
+CREATE TABLE timeout_v AS SELECT range AS id FROM range(200000);
+
+statement ok
+CREATE TABLE timeout_e AS SELECT range % 200000 AS src, hash(range) % 200000 AS dst FROM range(1000000);
+
+statement ok
+CREATE PROPERTY GRAPH timeout_g VERTEX TABLES (timeout_v) EDGE TABLES (timeout_e SOURCE KEY (src) REFERENCES timeout_v (id) DESTINATION KEY (dst) REFERENCES timeout_v (id));
+
+statement ok
+SET max_execution_time = 400;
+
+statement error
+SELECT count(DISTINCT community) FROM leiden('timeout_g', 'timeout_v', 'timeout_e');
+----
+Query exceeded maximum execution time
+
+statement ok
+RESET max_execution_time;
+
+query I
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'EXTENSION';
+----
+0
+
 # The work arrays of leiden count against memory_limit. On 1M vertices with few edges they are the bulk of the memory
 # of the query: weakly_connected_component, which builds the same CSR, fits under the limit, leiden does not.
 statement ok

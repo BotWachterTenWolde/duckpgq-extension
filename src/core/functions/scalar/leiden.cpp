@@ -34,6 +34,27 @@ namespace duckdb {
 // that grow (the touched communities, the free community ids) are given their largest possible capacity up front.
 namespace {
 
+//! Calls InterruptCheck every CHECK_INTERVAL steps of a loop, so that the query can be cancelled and
+//! max_execution_time holds without a check on every step of an inner loop
+class LoopInterruptCheck {
+public:
+	explicit LoopInterruptCheck(ClientContext &context) : context(context) {
+	}
+
+public:
+	void Step() {
+		if (++steps == CHECK_INTERVAL) {
+			steps = 0;
+			context.InterruptCheck();
+		}
+	}
+
+private:
+	static constexpr idx_t CHECK_INTERVAL = 1024;
+	ClientContext &context;
+	idx_t steps = 0;
+};
+
 template <class ID>
 struct LeidenGraph {
 	explicit LeidenGraph(ClientContext &context) : memory(context) {
@@ -125,7 +146,9 @@ static void MoveVerticesFast(ClientContext &context, const LeidenGraph<ID> &grap
 	unsafe_vector<ID> touched;
 	touched.reserve(max_degree);
 
+	LoopInterruptCheck interrupt_check(context);
 	while (queue_length > 0) {
+		interrupt_check.Step();
 		auto v = queue[queue_head];
 		queue_head = queue_head + 1 == n ? 0 : queue_head + 1;
 		queue_length--;
@@ -219,7 +242,9 @@ static unsafe_vector<ID> RefinePartition(ClientContext &context, const LeidenGra
 	unsafe_vector<double> refined_degree = graph.degree;
 	// The weight of the edges between a subcommunity and the rest of its community
 	unsafe_vector<double> refined_external(n, 0);
+	LoopInterruptCheck interrupt_check(context);
 	for (idx_t v = 0; v < n; v++) {
+		interrupt_check.Step();
 		double external = 0;
 		for (idx_t i = graph.offsets[v]; i < graph.offsets[v + 1]; i++) {
 			auto u = graph.neighbours[i];
@@ -234,6 +259,7 @@ static unsafe_vector<ID> RefinePartition(ClientContext &context, const LeidenGra
 	unsafe_vector<ID> touched;
 	touched.reserve(max_degree);
 	for (idx_t v = 0; v < n; v++) {
+		interrupt_check.Step();
 		// Only a vertex that is still a singleton moves
 		if (refined_size[v] != 1) {
 			continue;
@@ -339,9 +365,11 @@ static LeidenGraph<ID> Aggregate(ClientContext &context, const LeidenGraph<ID> &
 	unsafe_vector<double> link(aggregate_count, 0);
 	unsafe_vector<ID> touched;
 	touched.reserve(aggregate_count);
+	LoopInterruptCheck interrupt_check(context);
 	for (idx_t a = 0; a < aggregate_count; a++) {
 		touched.clear();
 		for (idx_t m = member_offsets[a]; m < member_offsets[a + 1]; m++) {
+			interrupt_check.Step();
 			auto v = members[m];
 			for (idx_t i = graph.offsets[v]; i < graph.offsets[v + 1]; i++) {
 				auto b = partition[graph.neighbours[i]];
@@ -373,7 +401,9 @@ static LeidenGraph<ID> ReadGraph(ClientContext &context, const int64_t *v, const
 	LeidenGraph<ID> graph(context);
 	graph.AllocateVertices(vertex_count);
 	graph.AllocateEdges(NumericCast<idx_t>(v[vertex_count]), false);
+	LoopInterruptCheck interrupt_check(context);
 	for (idx_t i = 0; i < vertex_count; i++) {
+		interrupt_check.Step();
 		auto begin = NumericCast<idx_t>(v[i]);
 		auto end = NumericCast<idx_t>(v[i + 1]);
 		for (idx_t j = begin; j < end; j++) {
@@ -407,6 +437,7 @@ static vector<int64_t> RunLeiden(ClientContext &context, const int64_t *v, const
 	if (total_weight > 0) {
 		double scale = resolution / total_weight;
 		while (true) {
+			context.InterruptCheck();
 			MoveVerticesFast(context, graph, community, scale);
 			// The arrays of this level: partition, refined and aggregate_community
 			DuckPGQMemoryReservation level_memory(context);
