@@ -320,6 +320,12 @@ A	Delft
 B	Bolt
 C	Ede
 
+# An unsupported path mode is reported before an element that cannot be resolved, in whichever pattern it is.
+statement error
+FROM GRAPH_TABLE (social MATCH (x)-[]->(y), TRAIL (a:Person)-[k:Knows]->{1,2}(b:Person) COLUMNS (a.name));
+----
+Not implemented Error: Path modes other than WALK have not been implemented yet.
+
 # An unlabeled edge tells nothing about its endpoints.
 statement error
 FROM GRAPH_TABLE (social MATCH (a:Person)-[]->(c) COLUMNS (c.name));

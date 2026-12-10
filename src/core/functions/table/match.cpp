@@ -2090,6 +2090,10 @@ unique_ptr<TableRef> PGQMatchFunction::MatchBindReplace(ClientContext &context, 
 	QualifiedName graph_name(Identifier(ref->pg_catalog), Identifier(ref->pg_schema), Identifier(ref->pg_name));
 	auto *pg_table = duckpgq_state->GetPropertyGraph(context, graph_name);
 
+	// What is not supported is reported before anything of the pattern is bound.
+	for (auto &path_pattern : ref->path_patterns) {
+		PGQCheckPathModeSupport(*path_pattern);
+	}
 	auto branches = PGQExpandLabelDisjunctions(*ref, *pg_table);
 	unique_ptr<QueryNode> node;
 	if (branches.empty()) {
@@ -2138,9 +2142,6 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 		}
 	}
 	PGQResolveElementLabels(ref->path_patterns, *pg_table);
-	for (auto &path_pattern : ref->path_patterns) {
-		PGQCheckPathModeSupport(*path_pattern);
-	}
 
 	// Maps from graph element alias to table, including vertex and edge tables.
 	case_insensitive_map_t<shared_ptr<PropertyGraphTable>> alias_to_vertex_and_edge_tables;
