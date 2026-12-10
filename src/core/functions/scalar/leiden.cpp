@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <deque>
 #include <numeric>
 
 namespace duckdb {
@@ -20,77 +19,102 @@ namespace duckdb {
 // community of the unrefined partition. The levels end when local moving leaves every vertex in its own community.
 //
 // The paper picks the community a vertex joins during refinement at random. Here the vertex joins the
-// well-connected subcommunity with the largest positive gain (the paper's choice in the limit of randomness 0), and
-// vertices are visited in rowid order with sorted neighbour lists, so the result is deterministic for a given graph.
+// well-connected subcommunity with the largest positive gain (the paper's choice in the limit of randomness 0).
+// Vertices are visited in rowid order, the neighbour lists of the input graph are sorted (the order of the CSR
+// depends on the threads that built it), and an aggregated graph lists the neighbours of a vertex in an order that
+// follows from the graph below it, so the result is deterministic for a given graph.
+//
+// The arrays are unsafe_vectors: the indexes into them are vertex and community ids of the graph, and the bounds
+// checks of vector cost a large part of the time of the inner loops. Vertex and community ids have the type ID,
+// uint32_t when the graph has fewer than 2^32 vertices, which halves the memory the inner loops read.
 namespace {
 
+template <class ID>
 struct LeidenGraph {
 	idx_t vertex_count = 0;
-	vector<idx_t> offsets;
-	vector<idx_t> neighbours;
-	vector<double> weights;
+	unsafe_vector<idx_t> offsets;
+	unsafe_vector<ID> neighbours;
+	//! The weight of every edge, empty when every edge has weight 1 (the input graph)
+	unsafe_vector<double> weights;
 	//! The sum of the weights of the edges of a vertex, self loops included
-	vector<double> degree;
+	unsafe_vector<double> degree;
+
+	double Weight(idx_t i) const {
+		return weights.empty() ? 1.0 : weights[i];
+	}
 };
 
 //! Whether a gain is larger than the best gain so far, by more than rounding error
 static bool IsLargerGain(double gain, double best_gain) {
+	// Most candidates are not better at all; they need no tolerance
+	if (!(gain > best_gain)) {
+		return false;
+	}
 	double tolerance = 1e-12 * std::max(1.0, std::max(std::fabs(gain), std::fabs(best_gain)));
 	return gain > best_gain + tolerance;
 }
 
 //! Moves vertices between the communities of the partition while that increases the quality (the queue-based local
 //! moving of the paper).
-static void MoveVerticesFast(const LeidenGraph &graph, vector<idx_t> &community, double scale) {
+template <class ID>
+static void MoveVerticesFast(const LeidenGraph<ID> &graph, unsafe_vector<ID> &community, double scale) {
 	auto n = graph.vertex_count;
-	vector<double> community_degree(n, 0);
-	vector<idx_t> community_size(n, 0);
+	unsafe_vector<double> community_degree(n, 0);
+	unsafe_vector<ID> community_size(n, 0);
 	for (idx_t v = 0; v < n; v++) {
 		community_degree[community[v]] += graph.degree[v];
 		community_size[community[v]]++;
 	}
 	// Ids of communities that may be empty, checked when taken. Pushed in reverse so the smallest is taken first.
-	vector<idx_t> empty_communities;
+	unsafe_vector<ID> empty_communities;
 	for (idx_t c = n; c > 0; c--) {
 		if (community_size[c - 1] == 0) {
-			empty_communities.push_back(c - 1);
+			empty_communities.push_back(ID(c - 1));
 		}
 	}
 
-	std::deque<idx_t> queue;
-	vector<bool> queued(n, true);
+	// A vertex is in the queue at most once, so a ring buffer of n slots holds it
+	unsafe_vector<ID> queue(n);
+	idx_t queue_head = 0;
+	idx_t queue_length = n;
 	for (idx_t v = 0; v < n; v++) {
-		queue.push_back(v);
+		queue[v] = ID(v);
 	}
-	vector<double> link(n, 0);
-	vector<idx_t> touched;
+	unsafe_vector<uint8_t> queued(n, 1);
+	unsafe_vector<double> link(n, 0);
+	unsafe_vector<ID> touched;
 
-	while (!queue.empty()) {
-		auto v = queue.front();
-		queue.pop_front();
-		queued[v] = false;
+	while (queue_length > 0) {
+		auto v = queue[queue_head];
+		queue_head = queue_head + 1 == n ? 0 : queue_head + 1;
+		queue_length--;
+		queued[v] = 0;
 
 		auto old_community = community[v];
+		auto begin = graph.offsets[v];
+		auto end = graph.offsets[v + 1];
+		auto *vertex_neighbours = graph.neighbours.data() + begin;
+		auto degree = end - begin;
 		touched.clear();
-		for (idx_t i = graph.offsets[v]; i < graph.offsets[v + 1]; i++) {
-			auto u = graph.neighbours[i];
-			if (u == v) {
+		for (idx_t k = 0; k < degree; k++) {
+			if (vertex_neighbours[k] == v) {
 				continue;
 			}
-			auto c = community[u];
+			auto c = community[vertex_neighbours[k]];
 			if (link[c] == 0) {
 				touched.push_back(c);
 			}
-			link[c] += graph.weights[i];
+			link[c] += graph.Weight(begin + k);
 		}
 
-		community_degree[old_community] -= graph.degree[v];
+		auto vertex_degree = graph.degree[v];
+		community_degree[old_community] -= vertex_degree;
 		community_size[old_community]--;
 
 		auto best_community = old_community;
-		double best_gain = link[old_community] - graph.degree[v] * community_degree[old_community] * scale;
+		double best_gain = link[old_community] - vertex_degree * community_degree[old_community] * scale;
 		for (auto c : touched) {
-			double gain = link[c] - graph.degree[v] * community_degree[c] * scale;
+			double gain = link[c] - vertex_degree * community_degree[c] * scale;
 			if (IsLargerGain(gain, best_gain)) {
 				best_community = c;
 				best_gain = gain;
@@ -109,17 +133,19 @@ static void MoveVerticesFast(const LeidenGraph &graph, vector<idx_t> &community,
 		}
 
 		community[v] = best_community;
-		community_degree[best_community] += graph.degree[v];
+		community_degree[best_community] += vertex_degree;
 		community_size[best_community]++;
 		if (best_community != old_community) {
 			if (community_size[old_community] == 0) {
 				empty_communities.push_back(old_community);
 			}
-			for (idx_t i = graph.offsets[v]; i < graph.offsets[v + 1]; i++) {
-				auto u = graph.neighbours[i];
+			for (idx_t k = 0; k < degree; k++) {
+				auto u = vertex_neighbours[k];
 				if (u != v && community[u] != best_community && !queued[u]) {
-					queue.push_back(u);
-					queued[u] = true;
+					auto tail = queue_head + queue_length;
+					queue[tail >= n ? tail - n : tail] = u;
+					queue_length++;
+					queued[u] = 1;
 				}
 			}
 		}
@@ -131,30 +157,34 @@ static void MoveVerticesFast(const LeidenGraph &graph, vector<idx_t> &community,
 
 //! Splits every community of the partition into well-connected subcommunities, starting from singletons and merging
 //! a singleton only into a subcommunity of its own community.
-static vector<idx_t> RefinePartition(const LeidenGraph &graph, const vector<idx_t> &community, double scale) {
+template <class ID>
+static unsafe_vector<ID> RefinePartition(const LeidenGraph<ID> &graph, const unsafe_vector<ID> &community,
+                                         double scale) {
 	auto n = graph.vertex_count;
-	vector<double> community_degree(n, 0);
+	unsafe_vector<double> community_degree(n, 0);
 	for (idx_t v = 0; v < n; v++) {
 		community_degree[community[v]] += graph.degree[v];
 	}
 
-	vector<idx_t> refined(n);
-	std::iota(refined.begin(), refined.end(), 0);
-	vector<idx_t> refined_size(n, 1);
-	vector<double> refined_degree = graph.degree;
+	unsafe_vector<ID> refined(n);
+	std::iota(refined.begin(), refined.end(), ID(0));
+	unsafe_vector<ID> refined_size(n, 1);
+	unsafe_vector<double> refined_degree = graph.degree;
 	// The weight of the edges between a subcommunity and the rest of its community
-	vector<double> refined_external(n, 0);
+	unsafe_vector<double> refined_external(n, 0);
 	for (idx_t v = 0; v < n; v++) {
+		double external = 0;
 		for (idx_t i = graph.offsets[v]; i < graph.offsets[v + 1]; i++) {
 			auto u = graph.neighbours[i];
 			if (u != v && community[u] == community[v]) {
-				refined_external[v] += graph.weights[i];
+				external += graph.Weight(i);
 			}
 		}
+		refined_external[v] = external;
 	}
 
-	vector<double> link(n, 0);
-	vector<idx_t> touched;
+	unsafe_vector<double> link(n, 0);
+	unsafe_vector<ID> touched;
 	for (idx_t v = 0; v < n; v++) {
 		// Only a vertex that is still a singleton moves
 		if (refined_size[v] != 1) {
@@ -175,11 +205,11 @@ static vector<idx_t> RefinePartition(const LeidenGraph &graph, const vector<idx_
 			if (link[r] == 0) {
 				touched.push_back(r);
 			}
-			link[r] += graph.weights[i];
+			link[r] += graph.Weight(i);
 		}
 
 		bool found = false;
-		idx_t best = 0;
+		ID best = 0;
 		double best_gain = 0;
 		for (auto r : touched) {
 			if (refined_external[r] < refined_degree[r] * (community_degree[c] - refined_degree[r]) * scale) {
@@ -207,28 +237,33 @@ static vector<idx_t> RefinePartition(const LeidenGraph &graph, const vector<idx_
 }
 
 //! Numbers the values of a partition 0, 1, ... in order of first occurrence
-static idx_t RenumberDensely(vector<idx_t> &partition, idx_t id_count) {
-	vector<idx_t> new_id(id_count, DConstants::INVALID_INDEX);
+template <class ID>
+static idx_t RenumberDensely(unsafe_vector<ID> &partition, idx_t id_count) {
+	unsafe_vector<ID> new_id(id_count, NumericLimits<ID>::Maximum());
 	idx_t next = 0;
 	for (auto &id : partition) {
-		if (new_id[id] == DConstants::INVALID_INDEX) {
-			new_id[id] = next++;
+		if (new_id[id] == NumericLimits<ID>::Maximum()) {
+			new_id[id] = ID(next++);
 		}
 		id = new_id[id];
 	}
 	return next;
 }
 
-//! Builds the graph with a vertex per value of the (densely numbered) partition
-static LeidenGraph Aggregate(const LeidenGraph &graph, const vector<idx_t> &partition, idx_t aggregate_count) {
+//! Builds the graph with a vertex per value of the (densely numbered) partition. The neighbours of an aggregate are
+//! listed in the order they are first reached from its members in vertex order; sorting them costs time and does not
+//! make the result more deterministic.
+template <class ID>
+static LeidenGraph<ID> Aggregate(const LeidenGraph<ID> &graph, const unsafe_vector<ID> &partition,
+                                 idx_t aggregate_count) {
 	auto n = graph.vertex_count;
-	LeidenGraph result;
+	LeidenGraph<ID> result;
 	result.vertex_count = aggregate_count;
 	result.degree.assign(aggregate_count, 0);
 	result.offsets.assign(aggregate_count + 1, 0);
 
 	// The vertices of every aggregate, by counting sort
-	vector<idx_t> member_offsets(aggregate_count + 1, 0);
+	unsafe_vector<idx_t> member_offsets(aggregate_count + 1, 0);
 	for (idx_t v = 0; v < n; v++) {
 		member_offsets[partition[v] + 1]++;
 		result.degree[partition[v]] += graph.degree[v];
@@ -236,14 +271,14 @@ static LeidenGraph Aggregate(const LeidenGraph &graph, const vector<idx_t> &part
 	for (idx_t a = 0; a < aggregate_count; a++) {
 		member_offsets[a + 1] += member_offsets[a];
 	}
-	vector<idx_t> members(n);
-	vector<idx_t> next_slot = member_offsets;
+	unsafe_vector<ID> members(n);
+	unsafe_vector<idx_t> next_slot = member_offsets;
 	for (idx_t v = 0; v < n; v++) {
-		members[next_slot[partition[v]]++] = v;
+		members[next_slot[partition[v]]++] = ID(v);
 	}
 
-	vector<double> link(aggregate_count, 0);
-	vector<idx_t> touched;
+	unsafe_vector<double> link(aggregate_count, 0);
+	unsafe_vector<ID> touched;
 	for (idx_t a = 0; a < aggregate_count; a++) {
 		touched.clear();
 		for (idx_t m = member_offsets[a]; m < member_offsets[a + 1]; m++) {
@@ -253,10 +288,9 @@ static LeidenGraph Aggregate(const LeidenGraph &graph, const vector<idx_t> &part
 				if (link[b] == 0) {
 					touched.push_back(b);
 				}
-				link[b] += graph.weights[i];
+				link[b] += graph.Weight(i);
 			}
 		}
-		std::sort(touched.begin(), touched.end());
 		for (auto b : touched) {
 			result.neighbours.push_back(b);
 			result.weights.push_back(link[b]);
@@ -267,34 +301,39 @@ static LeidenGraph Aggregate(const LeidenGraph &graph, const vector<idx_t> &part
 	return result;
 }
 
+template <class ID>
 static vector<int64_t> RunLeiden(const int64_t *v, const vector<int64_t> &e, idx_t vertex_count, double resolution) {
-	LeidenGraph graph;
+	LeidenGraph<ID> graph;
 	graph.vertex_count = vertex_count;
-	graph.offsets.assign(vertex_count + 1, 0);
-	graph.degree.assign(vertex_count, 0);
+	graph.offsets.resize(vertex_count + 1);
+	graph.degree.resize(vertex_count);
+	graph.neighbours.resize(e.size());
+	graph.offsets[0] = 0;
+	idx_t edge_count = 0;
 	for (idx_t i = 0; i < vertex_count; i++) {
-		auto begin = graph.neighbours.size();
+		auto begin = edge_count;
 		for (int64_t j = v[i]; j < v[i + 1]; j++) {
-			graph.neighbours.push_back(NumericCast<idx_t>(e[j]));
+			graph.neighbours[edge_count++] = ID(e[NumericCast<idx_t>(j)]);
 		}
-		std::sort(graph.neighbours.begin() + NumericCast<int64_t>(begin), graph.neighbours.end());
-		graph.degree[i] = static_cast<double>(graph.neighbours.size() - begin);
-		graph.offsets[i + 1] = graph.neighbours.size();
+		std::sort(graph.neighbours.begin() + NumericCast<int64_t>(begin),
+		          graph.neighbours.begin() + NumericCast<int64_t>(edge_count));
+		graph.degree[i] = static_cast<double>(edge_count - begin);
+		graph.offsets[i + 1] = edge_count;
 	}
-	graph.weights.assign(graph.neighbours.size(), 1.0);
+	graph.neighbours.resize(edge_count);
 
-	vector<idx_t> community(vertex_count);
-	std::iota(community.begin(), community.end(), 0);
+	unsafe_vector<ID> community(vertex_count);
+	std::iota(community.begin(), community.end(), ID(0));
 	// The vertex of the current graph that contains each vertex of the input graph
-	vector<idx_t> membership(vertex_count);
-	std::iota(membership.begin(), membership.end(), 0);
+	unsafe_vector<ID> membership(vertex_count);
+	std::iota(membership.begin(), membership.end(), ID(0));
 
-	auto total_weight = static_cast<double>(graph.neighbours.size());
+	auto total_weight = static_cast<double>(edge_count);
 	if (total_weight > 0) {
 		double scale = resolution / total_weight;
 		while (true) {
 			MoveVerticesFast(graph, community, scale);
-			vector<idx_t> partition = community;
+			unsafe_vector<ID> partition = community;
 			if (RenumberDensely(partition, graph.vertex_count) == graph.vertex_count) {
 				break; // every vertex is a community of its own
 			}
@@ -303,7 +342,7 @@ static vector<int64_t> RunLeiden(const int64_t *v, const vector<int64_t> &e, idx
 			if (aggregate_count == graph.vertex_count) {
 				break; // the refinement merged nothing, aggregating would not change the graph
 			}
-			vector<idx_t> aggregate_community(aggregate_count);
+			unsafe_vector<ID> aggregate_community(aggregate_count);
 			for (idx_t u = 0; u < graph.vertex_count; u++) {
 				aggregate_community[refined[u]] = community[u];
 			}
@@ -316,7 +355,7 @@ static vector<int64_t> RunLeiden(const int64_t *v, const vector<int64_t> &e, idx
 		}
 	}
 
-	vector<idx_t> result_partition(vertex_count);
+	unsafe_vector<ID> result_partition(vertex_count);
 	for (idx_t i = 0; i < vertex_count; i++) {
 		result_partition[i] = community[membership[i]];
 	}
@@ -326,6 +365,14 @@ static vector<int64_t> RunLeiden(const int64_t *v, const vector<int64_t> &e, idx
 		result[i] = NumericCast<int64_t>(result_partition[i]);
 	}
 	return result;
+}
+
+static vector<int64_t> RunLeiden(const int64_t *v, const vector<int64_t> &e, idx_t vertex_count, double resolution) {
+	// The largest id is reserved for "no id" in RenumberDensely
+	if (vertex_count < NumericLimits<uint32_t>::Maximum()) {
+		return RunLeiden<uint32_t>(v, e, vertex_count, resolution);
+	}
+	return RunLeiden<idx_t>(v, e, vertex_count, resolution);
 }
 
 } // namespace
