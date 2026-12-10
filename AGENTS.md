@@ -77,11 +77,13 @@ steps: their table function's `bind_replace` returns a query with a CSR CTE and 
 ## 4. The parts
 
 **Entry and registration.** `src/duckpgq_extension.cpp` is the extension entry point; `src/core/module.cpp`
-calls `Register` of `CoreTableFunctions` (`include/duckpgq/core/functions/table.hpp`), `CoreScalarFunctions`
+calls `Register` of `CoreTableFunctions` (`src/include/duckpgq/core/functions/table.hpp`), `CoreScalarFunctions`
 (`scalar.hpp`), `CorePGQParser`, `CorePGQPragma` and `CoreOptimizer`. Each new function gets a
 `Register...` member there, and every new source file is listed in the `CMakeLists.txt` of its directory.
+Headers are under `src/include/`; `src/include/duckpgq/` mirrors the directories of `src/` (the headers of
+`src/core/functions/table/` are in `src/include/duckpgq/core/functions/table/`). There is no top-level `include/`.
 
-**Connection state** (`src/duckpgq_state.cpp`, `include/duckpgq_state.hpp`). `DuckPGQState` is a
+**Connection state** (`src/duckpgq_state.cpp`, `src/include/duckpgq_state.hpp`). `DuckPGQState` is a
 `ClientContextState` registered under `"duckpgq"` and reached only through `GetDuckPGQState(context)`
 (`duckpgq_utils.cpp`), which creates it and runs `EnsureInitialized` (create `__duckpgq_internal`, load the
 persisted graphs). It owns the registry of property graphs (`registered_property_graphs`, keyed by name, with an
@@ -89,7 +91,7 @@ undo log for the transaction hooks), the hand-over of a parsed DDL statement to 
 (`parse_data`), and the CSRs of the running query (`csr_list`, `csr_lock`, `csr_to_delete`, `NextCSRId`). It does
 not translate or validate graphs.
 
-**Parse tree** (`src/parser/`, `include/duckpgq/parser/`). The data the grammar produces and the catalog of graphs
+**Parse tree** (`src/parser/`, `src/include/duckpgq/parser/`). The data the grammar produces and the catalog of graphs
 stores: `CreatePropertyGraphInfo`, `AlterPropertyGraphInfo`, `DropPropertyGraphInfo`, `PropertyGraphTable` (one
 element table: keys, labels, properties), `MatchExpression`, `PathPattern`, `PathReference` with `PathElement`
 and `SubPath`. Each has `ToString`, `Equals`, `Copy` and, where it is stored, `Serialize`/`Deserialize`. No catalog
@@ -112,7 +114,8 @@ what the syntax decides; anything that needs the catalog or the graph is checked
   `bind_replace` that builds SQL; and `pgq_scan.cpp`, the inspection functions `get_csr_v/e/w/ptr` and
   `get_pg_vtablenames/etablenames/vcolnames/ecolnames`.
 
-**Scalar functions** (`src/core/functions/scalar/`, bind data in `function_data/`). The execution kernels: CSR
+**Scalar functions** (`src/core/functions/scalar/`, bind data in `src/core/functions/function_data/`, headers in
+`src/include/duckpgq/core/functions/function_data/`). The execution kernels: CSR
 construction (`csr_creation.cpp`: `create_csr_vertex`, `create_csr_edge`), `delete_csr`, `csr_get_w_type`, path
 finding (`iterativelength.cpp`, `shortest_path.cpp` with the bounded variants, `cheapest_path_length.cpp`, and
 `iterativelength2`, `iterativelength_bidirectional`, `reachability`, which the translation does not generate), and
@@ -126,7 +129,7 @@ aggregates over n:m joins, for every query on the connection (`docs/FACTORIZED_J
 **Pragmas** (`src/core/pragma/`). `PRAGMA show_property_graphs` and `PRAGMA create_vertex_table(...)`, both query
 substitutions.
 
-**Utilities** (`src/core/utils/`, `include/duckpgq/core/utils/`). Shared helpers, listed in section 6.
+**Utilities** (`src/core/utils/`, `src/include/duckpgq/core/utils/`). Shared helpers, listed in section 6.
 
 **Tests** (`test/`). `test/sql/<area>/` by area: `create_pg`, `grammar_extension`, `pattern_matching`,
 `path_finding`, `conformance` (one file per SQL/PGQ feature group, see its `README.md`), `scalar`, `pragma`, `cte`,
@@ -135,7 +138,7 @@ substitutions.
 ## 5. Where things go
 
 **A graph algorithm.** The kernel is a scalar function in `src/core/functions/scalar/<name>.cpp` with its bind
-data in `function_data/`, registered in `CoreScalarFunctions`. The user-facing table function
+data in `src/core/functions/function_data/` (header in `src/include/duckpgq/core/functions/function_data/`), registered in `CoreScalarFunctions`. The user-facing table function
 `<name>(graph, vertex_label, edge_label)` goes in `src/core/functions/table/<name>.cpp`; its `bind_replace` uses
 `ValidateSourceNodeAndEdgeTable`, `CreateSelectNode`, `CreateTableFunctionSubquery` and a CSR CTE builder
 (`CreateDirectedCSRCTE`, `CreateUndirectedCSRCTE`), the way `pagerank.cpp` does, and finds the graph with
@@ -268,7 +271,7 @@ Not tracked:
   `DuckPGQSQLCountTable` and `CSRCountTableSQL`, three builders of the CSR count subquery, four lookups of an element
   table's catalog entry; `GetPropertyGraphInfo` looks a graph up by bare name with a generic `Exception` next to the
   qualified `DuckPGQState::GetPropertyGraph`. `PRAGMA create_vertex_table` concatenates unquoted names, and
-  `include/duckpgq_extension_callback.hpp` is only commented-out code. One definition of each in
+  `src/include/duckpgq_extension_callback.hpp` is only commented-out code. One definition of each in
   `src/core/utils/`: cwida/duckpgq-extension#438.
 - **Errors of the wrong kind.** The CSR functions report a missing CSR as `ConstraintException`, and
   `iterativelength2`, `iterativelength_bidirectional` and `shortestpath` start with a `D_ASSERT` on it although SQL
