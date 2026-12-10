@@ -263,9 +263,41 @@ A	Acme
 B	Bolt
 C	NULL
 
+# An inferred vertex works like a labelled one: in a shortest path, in ELEMENT_ID and in COLUMNS (*).
+query III
+FROM GRAPH_TABLE (social MATCH p = ANY SHORTEST (a:Person)-[k:Knows]->*(b) COLUMNS (a.name, b.name, path_length(p)))
+ORDER BY 1, 2;
+----
+A	A	0
+A	B	1
+A	C	2
+B	B	0
+B	C	1
+C	C	0
+
+query II
+FROM GRAPH_TABLE (social MATCH (a:Person)-[w:WorksAt]->(c) COLUMNS (a.name, element_id(c))) ORDER BY 1;
+----
+A	{'label': Company, 'rowid': 0}
+B	{'label': Company, 'rowid': 1}
+
+query IIIIII
+FROM GRAPH_TABLE (social MATCH (a:Person)-[w:WorksAt]->(c) COLUMNS (*)) ORDER BY ALL;
+----
+10	Acme	10	1	1	A
+11	Bolt	11	2	2	B
+
 # Occurrences of one variable denote one element (4.7.4): the edges next to all of them narrow its table together.
 query III
 FROM GRAPH_TABLE (social MATCH (a)-[w:WorksAt]->(c), (a)-[l:LivesIn]->(d) COLUMNS (a.name, c.name, d.name));
+----
+A	Acme	Delft
+
+# Here each occurrence of c alone is ambiguous ({Person, Company} and {Person, City}); together they give Person.
+query III
+SELECT DISTINCT * FROM GRAPH_TABLE (social
+    MATCH (c)-[w:WorksAt]-(x)<-[w2:WorksAt]-(p), (c)-[l:LivesIn]-(y)<-[l2:LivesIn]-(q)
+    COLUMNS (c.name AS c, x.name AS x, y.name AS y));
 ----
 A	Acme	Delft
 
