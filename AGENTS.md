@@ -2,7 +2,7 @@
 
 This file is for people and for coding agents working on DuckPGQ. It says where code goes, what to reuse and which
 conventions a change is held to. Sections 1 to 8 describe the code as it is; section 9 lists where it deviates from
-what it should be, and section 10 proposes rules. For C++ style, naming, the vector API and error handling in
+what it should be, and section 10 states the rules. For C++ style, naming, the vector API and error handling in
 general, `duckdb/AGENTS.md` and `duckdb/CONTRIBUTING.md` apply as if this were DuckDB's tree; they are not repeated
 here.
 
@@ -285,9 +285,9 @@ Not tracked:
   `PathElement *` and `SubPath *` between steps. They should be references or `optional_ptr`; worth doing as part
   of the split in cwida/duckpgq-extension#413 rather than on its own.
 
-## 10. Rules (proposals)
+## 10. Rules
 
-These are proposed and not yet agreed; a maintainer will correct them.
+The maintainers agreed on these rules; a change to them is a change to this file.
 
 1. A change goes where section 5 says. New code in a file or function that is already large (over about 1,000 or 80
    lines) is a unit of its own that the existing code calls. `match.cpp` and `shortest_path.cpp` grow by calls only.
