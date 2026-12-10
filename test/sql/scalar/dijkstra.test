@@ -136,6 +136,14 @@ SELECT * FROM dijkstra('pg', 'student', 'know', 'w', 0);
 dijkstra requires non-negative edge weights, found the weight -1
 
 statement ok
+UPDATE know SET wd = -0.5 WHERE src = 4;
+
+statement error
+SELECT * FROM dijkstra('pg', 'student', 'know', 'wd', 0);
+----
+dijkstra requires non-negative edge weights, found the weight -0.5
+
+statement ok
 UPDATE know SET wd = 'NaN'::DOUBLE WHERE src = 4;
 
 statement error

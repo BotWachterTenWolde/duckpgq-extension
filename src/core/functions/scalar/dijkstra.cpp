@@ -7,6 +7,7 @@
 #include <duckpgq/core/functions/scalar.hpp>
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
 #include <duckpgq_extension.hpp>
+#include <type_traits>
 
 namespace duckdb {
 
@@ -56,34 +57,15 @@ static unique_ptr<FunctionData> DijkstraBind(BindScalarFunctionInput &input) {
 	return make_uniq<DijkstraFunctionData>(context, csr_id, integer_weights, make_shared_ptr<DijkstraState>());
 }
 
-static void CheckWeights(const vector<int64_t> &weights) {
-	for (auto weight : weights) {
-		if (weight < 0) {
-			throw InvalidInputException("dijkstra requires non-negative edge weights, found the weight %d", weight);
-		}
-	}
-}
-
-static void CheckWeights(const vector<double> &weights) {
+template <class T>
+static void CheckWeights(const vector<T> &weights) {
 	for (auto weight : weights) {
 		// The negated comparison also rejects NaN.
-		if (!(weight >= 0)) {
+		if (!(weight >= T(0))) {
 			throw InvalidInputException("dijkstra requires non-negative edge weights, found the weight %s",
-			                            std::to_string(weight));
+			                            Value::CreateValue<T>(weight).ToString());
 		}
 	}
-}
-
-static bool AddDistance(int64_t left, int64_t right, int64_t &result) {
-	if (!TryAddOperator::Operation<int64_t, int64_t, int64_t>(left, right, result)) {
-		throw OutOfRangeException("dijkstra: the length of a path overflows BIGINT");
-	}
-	return true;
-}
-
-static bool AddDistance(double left, double right, double &result) {
-	result = left + right;
-	return true;
 }
 
 //! Orders heap entries so that the one with the smallest distance is on top.
@@ -120,7 +102,13 @@ static void RunDijkstra(const CSR &csr, int64_t vertex_count, int64_t source, co
 				continue;
 			}
 			T candidate;
-			AddDistance(top.first, weights[index], candidate);
+			if constexpr (std::is_integral<T>::value) {
+				if (!TryAddOperator::Operation<T, T, T>(top.first, weights[index], candidate)) {
+					throw OutOfRangeException("dijkstra: the length of a path overflows BIGINT");
+				}
+			} else {
+				candidate = top.first + weights[index];
+			}
 			if (!reached[neighbour] || candidate < dist[neighbour]) {
 				reached[neighbour] = true;
 				dist[neighbour] = candidate;
@@ -132,14 +120,7 @@ static void RunDijkstra(const CSR &csr, int64_t vertex_count, int64_t source, co
 
 static void ComputeDistances(DuckPGQState &duckpgq_state, const DijkstraFunctionData &info, int64_t source) {
 	auto &state = *info.state;
-	CSR *csr = nullptr;
-	{
-		lock_guard<mutex> csr_lock(duckpgq_state.csr_lock);
-		auto entry = duckpgq_state.csr_list.find(info.csr_id);
-		if (entry != duckpgq_state.csr_list.end()) {
-			csr = entry->second.get();
-		}
-	}
+	auto csr = duckpgq_state.TryGetCSR(info.csr_id);
 	state.source = source;
 	state.computed = true;
 	if (!csr || !csr->initialized_e) {
