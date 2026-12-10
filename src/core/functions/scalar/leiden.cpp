@@ -310,20 +310,27 @@ static unsafe_vector<ID> RefinePartition(ClientContext &context, const LeidenGra
 	return refined;
 }
 
-//! Numbers the values of a partition 0, 1, ... in order of first occurrence
-template <class ID>
-static idx_t RenumberDensely(ClientContext &context, unsafe_vector<ID> &partition, idx_t id_count) {
+//! Numbers the count values of a partition 0, 1, ... in order of first occurrence and writes the numbers to out, which
+//! may be the partition itself
+template <class ID, class OUT>
+static idx_t RenumberDensely(ClientContext &context, const ID *partition, idx_t count, idx_t id_count, OUT *out) {
 	DuckPGQMemoryReservation memory(context);
 	memory.Reserve(id_count * sizeof(ID));
 	unsafe_vector<ID> new_id(id_count, NumericLimits<ID>::Maximum());
 	idx_t next = 0;
-	for (auto &id : partition) {
+	for (idx_t i = 0; i < count; i++) {
+		auto id = partition[i];
 		if (new_id[id] == NumericLimits<ID>::Maximum()) {
 			new_id[id] = ID(next++);
 		}
-		id = new_id[id];
+		out[i] = OUT(new_id[id]);
 	}
 	return next;
+}
+
+template <class ID>
+static idx_t RenumberDensely(ClientContext &context, unsafe_vector<ID> &partition, idx_t id_count) {
+	return RenumberDensely(context, partition.data(), partition.size(), id_count, partition.data());
 }
 
 //! Builds the graph with a vertex per value of the (densely numbered) partition. The neighbours of an aggregate are
@@ -417,9 +424,10 @@ static LeidenGraph<ID> ReadGraph(ClientContext &context, const int64_t *v, const
 	return graph;
 }
 
+//! Writes the community of every vertex to result, which has vertex_count elements
 template <class ID>
-static vector<int64_t> RunLeiden(ClientContext &context, const int64_t *v, const vector<int64_t> &e, idx_t vertex_count,
-                                 double resolution) {
+static void RunLeiden(ClientContext &context, const int64_t *v, const vector<int64_t> &e, idx_t vertex_count,
+                      double resolution, vector<int64_t> &result) {
 	auto graph = ReadGraph<ID>(context, v, e, vertex_count);
 	auto total_weight = static_cast<double>(graph.neighbours.size());
 
@@ -466,25 +474,21 @@ static vector<int64_t> RunLeiden(ClientContext &context, const int64_t *v, const
 		}
 	}
 
-	// The result is counted by the caller, which keeps it
-	for (idx_t i = 0; i < vertex_count; i++) {
-		membership[i] = community[membership[i]];
+	for (auto &m : membership) {
+		m = community[m];
 	}
-	RenumberDensely(context, membership, graph.vertex_count);
-	vector<int64_t> result(vertex_count);
-	for (idx_t i = 0; i < vertex_count; i++) {
-		result[i] = NumericCast<int64_t>(membership[i]);
-	}
-	return result;
+	RenumberDensely(context, membership.data(), vertex_count, graph.vertex_count, result.data());
 }
 
-static vector<int64_t> RunLeiden(ClientContext &context, const int64_t *v, const vector<int64_t> &e, idx_t vertex_count,
-                                 double resolution) {
+static void RunLeiden(ClientContext &context, const int64_t *v, const vector<int64_t> &e, idx_t vertex_count,
+                      double resolution, vector<int64_t> &result) {
+	D_ASSERT(result.size() == vertex_count);
 	// The largest id is reserved for "no id" in RenumberDensely
 	if (vertex_count < NumericLimits<uint32_t>::Maximum()) {
-		return RunLeiden<uint32_t>(context, v, e, vertex_count, resolution);
+		RunLeiden<uint32_t>(context, v, e, vertex_count, resolution, result);
+	} else {
+		RunLeiden<idx_t>(context, v, e, vertex_count, resolution, result);
 	}
-	return RunLeiden<idx_t>(context, v, e, vertex_count, resolution);
 }
 
 } // namespace
@@ -509,7 +513,8 @@ static void LeidenFunction(DataChunk &args, ExpressionState &state, Vector &resu
 			auto vertex_count = NumericCast<idx_t>(csr.vsize - 2);
 			info.community_memory = DuckPGQMemoryReservation(info.context);
 			info.community_memory.Reserve(vertex_count * sizeof(int64_t));
-			info.community = RunLeiden(info.context, v, csr.e, vertex_count, info.resolution);
+			info.community.resize(vertex_count);
+			RunLeiden(info.context, v, csr.e, vertex_count, info.resolution, info.community);
 			info.computed = true;
 		}
 	}
