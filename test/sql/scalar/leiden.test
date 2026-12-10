@@ -208,3 +208,53 @@ query III
 SELECT count(*), count(DISTINCT community), count(DISTINCT id // 100 || '-' || community) FROM leiden('big', 'big_v', 'big_e');
 ----
 3000	30	30
+
+# The work arrays of leiden count against memory_limit. On 1M vertices with few edges they are the bulk of the memory
+# of the query: weakly_connected_component, which builds the same CSR, fits under the limit, leiden does not.
+statement ok
+CREATE TABLE sparse_v AS SELECT range AS id FROM range(1000000);
+
+statement ok
+CREATE TABLE sparse_e AS SELECT 2 * range AS src, 2 * range + 1 AS dst FROM range(1000);
+
+statement ok
+CREATE PROPERTY GRAPH sparse VERTEX TABLES (sparse_v) EDGE TABLES (sparse_e SOURCE KEY (src) REFERENCES sparse_v (id) DESTINATION KEY (dst) REFERENCES sparse_v (id));
+
+# One thread, so that the memory of the query does not depend on the machine
+statement ok
+SET threads = 1;
+
+statement ok
+SET memory_limit = '64MB';
+
+query I
+SELECT count(DISTINCT componentid) FROM weakly_connected_component('sparse', 'sparse_v', 'sparse_e');
+----
+999000
+
+statement error
+SELECT count(DISTINCT community) FROM leiden('sparse', 'sparse_v', 'sparse_e');
+----
+Out of Memory Error: failed to reserve memory
+
+# The reservations are released when the query fails
+query I
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'EXTENSION';
+----
+0
+
+statement ok
+RESET memory_limit;
+
+statement ok
+RESET threads;
+
+query I
+SELECT count(DISTINCT community) FROM leiden('sparse', 'sparse_v', 'sparse_e');
+----
+999000
+
+query I
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'EXTENSION';
+----
+0

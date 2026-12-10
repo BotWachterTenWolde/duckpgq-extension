@@ -9,6 +9,7 @@
 #pragma once
 #include "duckdb/main/client_context.hpp"
 #include "duckpgq/common.hpp"
+#include "duckpgq/core/utils/memory_reservation.hpp"
 
 namespace duckdb {
 
@@ -20,6 +21,8 @@ struct LeidenFunctionData final : FunctionData {
 	bool computed;
 	//! The community of every vertex, indexed by rowid
 	vector<int64_t> community;
+	//! The memory of community, counted against memory_limit
+	DuckPGQMemoryReservation community_memory;
 
 	LeidenFunctionData(ClientContext &context, int32_t csr_id, double resolution);
 	static unique_ptr<FunctionData> LeidenBind(BindScalarFunctionInput &input);

@@ -38,6 +38,10 @@ unique_ptr<FunctionData> LeidenFunctionData::LeidenBind(BindScalarFunctionInput 
 unique_ptr<FunctionData> LeidenFunctionData::Copy() const {
 	auto result = make_uniq<LeidenFunctionData>(context, csr_id, resolution);
 	result->computed = computed;
+	if (computed) {
+		result->community_memory = DuckPGQMemoryReservation(context);
+		result->community_memory.Reserve(community.size() * sizeof(int64_t));
+	}
 	result->community = community;
 	return std::move(result);
 }

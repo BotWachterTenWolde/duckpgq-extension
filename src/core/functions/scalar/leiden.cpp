@@ -3,6 +3,7 @@
 #include "duckpgq/core/functions/function_data/leiden_function_data.hpp"
 #include <duckpgq/core/functions/scalar.hpp>
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
+#include <duckpgq/core/utils/memory_reservation.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -27,10 +28,19 @@ namespace duckdb {
 // The arrays are unsafe_vectors: the indexes into them are vertex and community ids of the graph, and the bounds
 // checks of vector cost a large part of the time of the inner loops. Vertex and community ids have the type ID,
 // uint32_t when the graph has fewer than 2^32 vertices, which halves the memory the inner loops read.
+//
+// Every array is counted against memory_limit before it is allocated: an array that lives through the levels by the
+// reservation of its owner (a LeidenGraph, or RunLeiden), the arrays of a phase by a reservation of that phase. Lists
+// that grow (the touched communities, the free community ids) are given their largest possible capacity up front.
 namespace {
 
 template <class ID>
 struct LeidenGraph {
+	explicit LeidenGraph(ClientContext &context) : memory(context) {
+	}
+
+	//! The memory of the arrays below
+	DuckPGQMemoryReservation memory;
 	idx_t vertex_count = 0;
 	unsafe_vector<idx_t> offsets;
 	unsafe_vector<ID> neighbours;
@@ -41,6 +51,29 @@ struct LeidenGraph {
 
 	double Weight(idx_t i) const {
 		return weights.empty() ? 1.0 : weights[i];
+	}
+	//! Sizes offsets and degree for count vertices
+	void AllocateVertices(idx_t count) {
+		memory.Reserve((count + 1) * sizeof(idx_t) + count * sizeof(double));
+		vertex_count = count;
+		offsets.assign(count + 1, 0);
+		degree.assign(count, 0);
+	}
+	//! Sizes neighbours, and weights if the edges are weighted, for count edges
+	void AllocateEdges(idx_t count, bool weighted) {
+		memory.Reserve(count * (sizeof(ID) + (weighted ? sizeof(double) : 0)));
+		neighbours.resize(count);
+		if (weighted) {
+			weights.resize(count);
+		}
+	}
+	//! The largest number of neighbours of a vertex, a bound on the communities its neighbours are in
+	idx_t MaxDegree() const {
+		idx_t result = 0;
+		for (idx_t v = 0; v < vertex_count; v++) {
+			result = MaxValue(result, offsets[v + 1] - offsets[v]);
+		}
+		return result;
 	}
 };
 
@@ -57,16 +90,23 @@ static bool IsLargerGain(double gain, double best_gain) {
 //! Moves vertices between the communities of the partition while that increases the quality (the queue-based local
 //! moving of the paper).
 template <class ID>
-static void MoveVerticesFast(const LeidenGraph<ID> &graph, unsafe_vector<ID> &community, double scale) {
+static void MoveVerticesFast(ClientContext &context, const LeidenGraph<ID> &graph, unsafe_vector<ID> &community,
+                             double scale) {
 	auto n = graph.vertex_count;
+	auto max_degree = graph.MaxDegree();
+	DuckPGQMemoryReservation memory(context);
+	// community_degree and link; community_size, empty_communities and queue; queued; touched
+	memory.Reserve(n * (2 * sizeof(double) + 3 * sizeof(ID) + sizeof(uint8_t)) + max_degree * sizeof(ID));
+
 	unsafe_vector<double> community_degree(n, 0);
 	unsafe_vector<ID> community_size(n, 0);
 	for (idx_t v = 0; v < n; v++) {
 		community_degree[community[v]] += graph.degree[v];
 		community_size[community[v]]++;
 	}
-	// Ids of communities that may be empty, checked when taken. Pushed in reverse so the smallest is taken first.
+	// The ids of the empty communities, each at most once. Pushed in reverse so the smallest is taken first.
 	unsafe_vector<ID> empty_communities;
+	empty_communities.reserve(n);
 	for (idx_t c = n; c > 0; c--) {
 		if (community_size[c - 1] == 0) {
 			empty_communities.push_back(ID(c - 1));
@@ -83,6 +123,7 @@ static void MoveVerticesFast(const LeidenGraph<ID> &graph, unsafe_vector<ID> &co
 	unsafe_vector<uint8_t> queued(n, 1);
 	unsafe_vector<double> link(n, 0);
 	unsafe_vector<ID> touched;
+	touched.reserve(max_degree);
 
 	while (queue_length > 0) {
 		auto v = queue[queue_head];
@@ -125,10 +166,9 @@ static void MoveVerticesFast(const LeidenGraph<ID> &graph, unsafe_vector<ID> &co
 			if (community_size[old_community] == 0) {
 				best_community = old_community;
 			} else {
-				while (community_size[empty_communities.back()] != 0) {
-					empty_communities.pop_back();
-				}
 				best_community = empty_communities.back();
+				empty_communities.pop_back();
+				D_ASSERT(community_size[best_community] == 0);
 			}
 		}
 
@@ -156,11 +196,18 @@ static void MoveVerticesFast(const LeidenGraph<ID> &graph, unsafe_vector<ID> &co
 }
 
 //! Splits every community of the partition into well-connected subcommunities, starting from singletons and merging
-//! a singleton only into a subcommunity of its own community.
+//! a singleton only into a subcommunity of its own community. The returned partition is counted in result_memory.
 template <class ID>
-static unsafe_vector<ID> RefinePartition(const LeidenGraph<ID> &graph, const unsafe_vector<ID> &community,
-                                         double scale) {
+static unsafe_vector<ID> RefinePartition(ClientContext &context, const LeidenGraph<ID> &graph,
+                                         const unsafe_vector<ID> &community, double scale,
+                                         DuckPGQMemoryReservation &result_memory) {
 	auto n = graph.vertex_count;
+	auto max_degree = graph.MaxDegree();
+	result_memory.Reserve(n * sizeof(ID));
+	DuckPGQMemoryReservation memory(context);
+	// community_degree, refined_degree, refined_external and link; refined_size; touched
+	memory.Reserve(n * (4 * sizeof(double) + sizeof(ID)) + max_degree * sizeof(ID));
+
 	unsafe_vector<double> community_degree(n, 0);
 	for (idx_t v = 0; v < n; v++) {
 		community_degree[community[v]] += graph.degree[v];
@@ -185,6 +232,7 @@ static unsafe_vector<ID> RefinePartition(const LeidenGraph<ID> &graph, const uns
 
 	unsafe_vector<double> link(n, 0);
 	unsafe_vector<ID> touched;
+	touched.reserve(max_degree);
 	for (idx_t v = 0; v < n; v++) {
 		// Only a vertex that is still a singleton moves
 		if (refined_size[v] != 1) {
@@ -238,7 +286,9 @@ static unsafe_vector<ID> RefinePartition(const LeidenGraph<ID> &graph, const uns
 
 //! Numbers the values of a partition 0, 1, ... in order of first occurrence
 template <class ID>
-static idx_t RenumberDensely(unsafe_vector<ID> &partition, idx_t id_count) {
+static idx_t RenumberDensely(ClientContext &context, unsafe_vector<ID> &partition, idx_t id_count) {
+	DuckPGQMemoryReservation memory(context);
+	memory.Reserve(id_count * sizeof(ID));
 	unsafe_vector<ID> new_id(id_count, NumericLimits<ID>::Maximum());
 	idx_t next = 0;
 	for (auto &id : partition) {
@@ -254,13 +304,19 @@ static idx_t RenumberDensely(unsafe_vector<ID> &partition, idx_t id_count) {
 //! listed in the order they are first reached from its members in vertex order; sorting them costs time and does not
 //! make the result more deterministic.
 template <class ID>
-static LeidenGraph<ID> Aggregate(const LeidenGraph<ID> &graph, const unsafe_vector<ID> &partition,
-                                 idx_t aggregate_count) {
+static LeidenGraph<ID> Aggregate(ClientContext &context, const LeidenGraph<ID> &graph,
+                                 const unsafe_vector<ID> &partition, idx_t aggregate_count) {
 	auto n = graph.vertex_count;
-	LeidenGraph<ID> result;
-	result.vertex_count = aggregate_count;
-	result.degree.assign(aggregate_count, 0);
-	result.offsets.assign(aggregate_count + 1, 0);
+	// An aggregate has at most one edge per edge of the graph, so buffers of that size hold the edges until their
+	// number is known and the result is allocated to fit
+	auto edge_bound = graph.neighbours.size();
+	DuckPGQMemoryReservation memory(context);
+	// member_offsets and next_slot; link; touched; members; the edge buffers
+	memory.Reserve(2 * (aggregate_count + 1) * sizeof(idx_t) + aggregate_count * (sizeof(double) + sizeof(ID)) +
+	               n * sizeof(ID) + edge_bound * (sizeof(ID) + sizeof(double)));
+
+	LeidenGraph<ID> result(context);
+	result.AllocateVertices(aggregate_count);
 
 	// The vertices of every aggregate, by counting sort
 	unsafe_vector<idx_t> member_offsets(aggregate_count + 1, 0);
@@ -277,8 +333,12 @@ static LeidenGraph<ID> Aggregate(const LeidenGraph<ID> &graph, const unsafe_vect
 		members[next_slot[partition[v]]++] = ID(v);
 	}
 
+	unsafe_vector<ID> neighbour_buffer(edge_bound);
+	unsafe_vector<double> weight_buffer(edge_bound);
+	idx_t edge_count = 0;
 	unsafe_vector<double> link(aggregate_count, 0);
 	unsafe_vector<ID> touched;
+	touched.reserve(aggregate_count);
 	for (idx_t a = 0; a < aggregate_count; a++) {
 		touched.clear();
 		for (idx_t m = member_offsets[a]; m < member_offsets[a + 1]; m++) {
@@ -292,87 +352,108 @@ static LeidenGraph<ID> Aggregate(const LeidenGraph<ID> &graph, const unsafe_vect
 			}
 		}
 		for (auto b : touched) {
-			result.neighbours.push_back(b);
-			result.weights.push_back(link[b]);
+			neighbour_buffer[edge_count] = b;
+			weight_buffer[edge_count] = link[b];
+			edge_count++;
 			link[b] = 0;
 		}
-		result.offsets[a + 1] = result.neighbours.size();
+		result.offsets[a + 1] = edge_count;
 	}
+
+	result.AllocateEdges(edge_count, true);
+	std::copy_n(neighbour_buffer.begin(), edge_count, result.neighbours.begin());
+	std::copy_n(weight_buffer.begin(), edge_count, result.weights.begin());
 	return result;
 }
 
+//! Copies the CSR into a graph whose neighbour lists are sorted
 template <class ID>
-static vector<int64_t> RunLeiden(const int64_t *v, const vector<int64_t> &e, idx_t vertex_count, double resolution) {
-	LeidenGraph<ID> graph;
-	graph.vertex_count = vertex_count;
-	graph.offsets.resize(vertex_count + 1);
-	graph.degree.resize(vertex_count);
-	graph.neighbours.resize(e.size());
-	graph.offsets[0] = 0;
-	idx_t edge_count = 0;
+static LeidenGraph<ID> ReadGraph(ClientContext &context, const int64_t *v, const vector<int64_t> &e,
+                                 idx_t vertex_count) {
+	LeidenGraph<ID> graph(context);
+	graph.AllocateVertices(vertex_count);
+	graph.AllocateEdges(NumericCast<idx_t>(v[vertex_count]), false);
 	for (idx_t i = 0; i < vertex_count; i++) {
-		auto begin = edge_count;
-		for (int64_t j = v[i]; j < v[i + 1]; j++) {
-			graph.neighbours[edge_count++] = ID(e[NumericCast<idx_t>(j)]);
+		auto begin = NumericCast<idx_t>(v[i]);
+		auto end = NumericCast<idx_t>(v[i + 1]);
+		for (idx_t j = begin; j < end; j++) {
+			graph.neighbours[j] = ID(e[j]);
 		}
 		std::sort(graph.neighbours.begin() + NumericCast<int64_t>(begin),
-		          graph.neighbours.begin() + NumericCast<int64_t>(edge_count));
-		graph.degree[i] = static_cast<double>(edge_count - begin);
-		graph.offsets[i + 1] = edge_count;
+		          graph.neighbours.begin() + NumericCast<int64_t>(end));
+		graph.degree[i] = static_cast<double>(end - begin);
+		graph.offsets[i + 1] = end;
 	}
-	graph.neighbours.resize(edge_count);
+	return graph;
+}
 
+template <class ID>
+static vector<int64_t> RunLeiden(ClientContext &context, const int64_t *v, const vector<int64_t> &e, idx_t vertex_count,
+                                 double resolution) {
+	auto graph = ReadGraph<ID>(context, v, e, vertex_count);
+	auto total_weight = static_cast<double>(graph.neighbours.size());
+
+	// The memory of community, which shrinks with the graph, and of membership
+	DuckPGQMemoryReservation community_memory(context);
+	DuckPGQMemoryReservation membership_memory(context);
+	community_memory.Reserve(vertex_count * sizeof(ID));
+	membership_memory.Reserve(vertex_count * sizeof(ID));
 	unsafe_vector<ID> community(vertex_count);
 	std::iota(community.begin(), community.end(), ID(0));
 	// The vertex of the current graph that contains each vertex of the input graph
 	unsafe_vector<ID> membership(vertex_count);
 	std::iota(membership.begin(), membership.end(), ID(0));
 
-	auto total_weight = static_cast<double>(edge_count);
 	if (total_weight > 0) {
 		double scale = resolution / total_weight;
 		while (true) {
-			MoveVerticesFast(graph, community, scale);
+			MoveVerticesFast(context, graph, community, scale);
+			// The arrays of this level: partition, refined and aggregate_community
+			DuckPGQMemoryReservation level_memory(context);
+			level_memory.Reserve(graph.vertex_count * sizeof(ID));
 			unsafe_vector<ID> partition = community;
-			if (RenumberDensely(partition, graph.vertex_count) == graph.vertex_count) {
+			if (RenumberDensely(context, partition, graph.vertex_count) == graph.vertex_count) {
 				break; // every vertex is a community of its own
 			}
-			auto refined = RefinePartition(graph, community, scale);
-			auto aggregate_count = RenumberDensely(refined, graph.vertex_count);
+			auto refined = RefinePartition(context, graph, community, scale, level_memory);
+			auto aggregate_count = RenumberDensely(context, refined, graph.vertex_count);
 			if (aggregate_count == graph.vertex_count) {
 				break; // the refinement merged nothing, aggregating would not change the graph
 			}
+			level_memory.Reserve(aggregate_count * sizeof(ID));
 			unsafe_vector<ID> aggregate_community(aggregate_count);
 			for (idx_t u = 0; u < graph.vertex_count; u++) {
 				aggregate_community[refined[u]] = community[u];
 			}
-			RenumberDensely(aggregate_community, graph.vertex_count);
+			RenumberDensely(context, aggregate_community, graph.vertex_count);
 			for (auto &m : membership) {
 				m = refined[m];
 			}
-			graph = Aggregate(graph, refined, aggregate_count);
+			graph = Aggregate(context, graph, refined, aggregate_count);
 			community = std::move(aggregate_community);
+			community_memory.Resize(aggregate_count * sizeof(ID));
 		}
 	}
 
-	unsafe_vector<ID> result_partition(vertex_count);
+	// The result is counted by the caller, which keeps it
 	for (idx_t i = 0; i < vertex_count; i++) {
-		result_partition[i] = community[membership[i]];
+		membership[i] = community[membership[i]];
 	}
-	RenumberDensely(result_partition, graph.vertex_count);
+	RenumberDensely(context, membership, graph.vertex_count);
 	vector<int64_t> result(vertex_count);
 	for (idx_t i = 0; i < vertex_count; i++) {
-		result[i] = NumericCast<int64_t>(result_partition[i]);
+		result[i] = NumericCast<int64_t>(membership[i]);
 	}
 	return result;
 }
 
-static vector<int64_t> RunLeiden(const int64_t *v, const vector<int64_t> &e, idx_t vertex_count, double resolution) {
+static vector<int64_t> RunLeiden(ClientContext &context, const int64_t *v, const vector<int64_t> &e, idx_t vertex_count,
+                                 double resolution) {
 	// The largest id is reserved for "no id" in RenumberDensely
 	if (vertex_count < NumericLimits<uint32_t>::Maximum()) {
-		return RunLeiden<uint32_t>(v, e, vertex_count, resolution);
+		return RunLeiden<uint32_t>(context, v, e, vertex_count, resolution);
 	}
-	return RunLeiden<idx_t>(v, e, vertex_count, resolution);
+	return RunLeiden<idx_t>(context, v, e, vertex_count, resolution);
 }
 
 } // namespace
@@ -394,7 +475,10 @@ static void LeidenFunction(DataChunk &args, ExpressionState &state, Vector &resu
 				throw ConstraintException("Need to initialize CSR before running leiden.");
 			}
 			auto *v = reinterpret_cast<int64_t *>(csr.v);
-			info.community = RunLeiden(v, csr.e, csr.vsize - 2, info.resolution);
+			auto vertex_count = NumericCast<idx_t>(csr.vsize - 2);
+			info.community_memory = DuckPGQMemoryReservation(info.context);
+			info.community_memory.Reserve(vertex_count * sizeof(int64_t));
+			info.community = RunLeiden(info.context, v, csr.e, vertex_count, info.resolution);
 			info.computed = true;
 		}
 	}
