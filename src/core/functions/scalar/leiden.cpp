@@ -514,30 +514,7 @@ static void LeidenFunction(DataChunk &args, ExpressionState &state, Vector &resu
 		}
 	}
 
-	auto &src = args.data[1];
-	UnifiedVectorFormat vdata_src;
-	src.ToUnifiedFormat(vdata_src);
-	auto src_data = reinterpret_cast<const int64_t *>(vdata_src.data);
-
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	auto result_data = FlatVector::GetDataMutable<int64_t>(result);
-	ValidityMask &result_validity = FlatVector::ValidityMutable(result);
-
-	auto vertex_count = static_cast<int64_t>(info.community.size());
-	for (idx_t i = 0; i < args.size(); i++) {
-		auto id_pos = vdata_src.sel->get_index(i);
-		if (!vdata_src.validity.RowIsValid(id_pos)) {
-			result_validity.SetInvalid(i);
-			continue;
-		}
-		auto node_id = src_data[id_pos];
-		if (node_id < 0 || node_id >= vertex_count) {
-			result_validity.SetInvalid(i);
-			continue;
-		}
-		result_data[i] = info.community[node_id];
-	}
-
+	LookUpVertexValues(args.data[1], args.size(), info.community, result);
 	duckpgq_state->csr_to_delete.insert(info.csr_id);
 }
 

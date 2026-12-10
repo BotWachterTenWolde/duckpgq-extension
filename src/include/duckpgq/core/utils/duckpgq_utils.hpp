@@ -4,6 +4,8 @@
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref.hpp"
+#include "duckdb/common/optional.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 
 namespace duckdb {
 
@@ -29,5 +31,17 @@ unique_ptr<TableRef> CreateTableFunctionSubquery(unique_ptr<SelectNode> select_n
 unique_ptr<BaseTableRef> CreateBaseTableRef(const string &table_name, const string &alias = "");
 unique_ptr<ColumnRefExpression> CreateColumnRefExpression(const string &column_name, const string &table_name = "",
                                                           const string &alias = "");
+
+//! Writes to result the value of the vertex of each rowid in rowids, NULL for a NULL rowid or one that is not a vertex
+template <class T>
+void LookUpVertexValues(const Vector &rowids, idx_t count, const vector<T> &values, Vector &result) {
+	auto vertex_count = NumericCast<int64_t>(values.size());
+	UnaryExecutor::Execute<int64_t, T>(rowids, result, count, [&](int64_t rowid) -> optional<T> {
+		if (rowid < 0 || rowid >= vertex_count) {
+			return nullopt;
+		}
+		return values[NumericCast<idx_t>(rowid)];
+	});
+}
 
 } // namespace duckdb
