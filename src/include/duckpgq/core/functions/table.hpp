@@ -9,6 +9,7 @@ struct CoreTableFunctions {
 		RegisterMatchTableFunction(loader);
 		RegisterDropPropertyGraphTableFunction(loader);
 		RegisterDescribePropertyGraphTableFunction(loader);
+		RegisterKCoreTableFunction(loader);
 		RegisterLocalClusteringCoefficientTableFunction(loader);
 		RegisterScanTableFunctions(loader);
 		RegisterSummarizePropertyGraphTableFunction(loader);
@@ -21,6 +22,7 @@ private:
 	static void RegisterMatchTableFunction(ExtensionLoader &loader);
 	static void RegisterDropPropertyGraphTableFunction(ExtensionLoader &loader);
 	static void RegisterDescribePropertyGraphTableFunction(ExtensionLoader &loader);
+	static void RegisterKCoreTableFunction(ExtensionLoader &loader);
 	static void RegisterLocalClusteringCoefficientTableFunction(ExtensionLoader &loader);
 	static void RegisterScanTableFunctions(ExtensionLoader &loader);
 	static void RegisterWeaklyConnectedComponentTableFunction(ExtensionLoader &loader);
