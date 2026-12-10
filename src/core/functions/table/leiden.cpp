@@ -1,11 +1,10 @@
 #include "duckpgq/core/functions/table/leiden.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckpgq/core/functions/function_data/leiden_function_data.hpp"
 
 #include <duckpgq/core/functions/table.hpp>
 #include <duckpgq/core/utils/compressed_sparse_row.hpp>
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
-
-#include <cmath>
 
 namespace duckdb {
 
@@ -25,11 +24,8 @@ unique_ptr<TableRef> LeidenFunction::LeidenBindReplace(ClientContext &context, T
 	auto entry = input.named_parameters.find("resolution");
 	if (entry != input.named_parameters.end()) {
 		resolution = entry->second.DefaultCastAs(LogicalType::DOUBLE);
-		auto value = resolution.IsNull() ? 0.0 : resolution.GetValue<double>();
-		if (!(value > 0) || !std::isfinite(value)) {
-			throw InvalidInputException("The resolution of leiden must be a positive number, got %s.",
-			                            resolution.ToString());
-		}
+		// Checked here as well as in the scalar bind: a NULL argument folds the scalar call to NULL before its bind
+		LeidenFunctionData::CheckResolution(resolution);
 	}
 
 	auto duckpgq_state = GetDuckPGQState(context);

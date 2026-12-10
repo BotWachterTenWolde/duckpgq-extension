@@ -25,6 +25,8 @@ struct LeidenFunctionData final : FunctionData {
 	DuckPGQMemoryReservation community_memory;
 
 	LeidenFunctionData(ClientContext &context, int32_t csr_id, double resolution);
+	//! The resolution as a double, or an InvalidInputException when it is not a positive finite number
+	static double CheckResolution(const Value &resolution);
 	static unique_ptr<FunctionData> LeidenBind(BindScalarFunctionInput &input);
 
 	unique_ptr<FunctionData> Copy() const override;

@@ -12,6 +12,15 @@ LeidenFunctionData::LeidenFunctionData(ClientContext &context, int32_t csr_id, d
     : context(context), csr_id(csr_id), resolution(resolution), computed(false) {
 }
 
+double LeidenFunctionData::CheckResolution(const Value &resolution) {
+	auto value = resolution.IsNull() ? 0.0 : resolution.GetValue<double>();
+	if (!(value > 0) || !std::isfinite(value)) {
+		throw InvalidInputException("The resolution of leiden must be a positive number, got %s.",
+		                            resolution.ToString());
+	}
+	return value;
+}
+
 unique_ptr<FunctionData> LeidenFunctionData::LeidenBind(BindScalarFunctionInput &input) {
 	auto &context = input.GetClientContext();
 	auto &arguments = input.GetArguments();
@@ -24,11 +33,7 @@ unique_ptr<FunctionData> LeidenFunctionData::LeidenBind(BindScalarFunctionInput 
 
 	int32_t csr_id = ExpressionExecutor::EvaluateScalar(context, *arguments[0]).GetValue<int32_t>();
 	auto resolution_value = ExpressionExecutor::EvaluateScalar(context, *arguments[2]);
-	auto resolution = resolution_value.IsNull() ? 0.0 : resolution_value.GetValue<double>();
-	if (!(resolution > 0) || !std::isfinite(resolution)) {
-		throw InvalidInputException("The resolution of leiden must be a positive number, got %s.",
-		                            resolution_value.ToString());
-	}
+	auto resolution = CheckResolution(resolution_value);
 	auto duckpgq_state = GetDuckPGQState(context);
 	duckpgq_state->csr_to_delete.insert(csr_id);
 

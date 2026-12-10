@@ -97,6 +97,22 @@ SELECT * FROM leiden('g', 'v', 'e', resolution := NULL);
 The resolution of leiden must be a positive number, got NULL.
 
 statement error
+SELECT * FROM leiden('g', 'v', 'e', resolution := 'inf'::DOUBLE);
+----
+The resolution of leiden must be a positive number, got inf.
+
+statement error
+SELECT * FROM leiden('g', 'v', 'e', resolution := 'nan'::DOUBLE);
+----
+The resolution of leiden must be a positive number, got nan.
+
+# The scalar function behind the table function needs a constant resolution
+statement error
+SELECT leiden(0, id, random() + 1) FROM v;
+----
+The resolution of leiden must be constant.
+
+statement error
 SELECT * FROM leiden('g', 'v', 'e', size := 1);
 ----
 
