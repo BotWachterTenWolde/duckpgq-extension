@@ -9,11 +9,13 @@ struct CoreTableFunctions {
 		RegisterMatchTableFunction(loader);
 		RegisterDropPropertyGraphTableFunction(loader);
 		RegisterDescribePropertyGraphTableFunction(loader);
+		RegisterDijkstraTableFunction(loader);
 		RegisterLocalClusteringCoefficientTableFunction(loader);
 		RegisterScanTableFunctions(loader);
 		RegisterSummarizePropertyGraphTableFunction(loader);
 		RegisterWeaklyConnectedComponentTableFunction(loader);
 		RegisterPageRankTableFunction(loader);
+		RegisterStronglyConnectedComponentTableFunction(loader);
 	}
 
 private:
@@ -21,10 +23,12 @@ private:
 	static void RegisterMatchTableFunction(ExtensionLoader &loader);
 	static void RegisterDropPropertyGraphTableFunction(ExtensionLoader &loader);
 	static void RegisterDescribePropertyGraphTableFunction(ExtensionLoader &loader);
+	static void RegisterDijkstraTableFunction(ExtensionLoader &loader);
 	static void RegisterLocalClusteringCoefficientTableFunction(ExtensionLoader &loader);
 	static void RegisterScanTableFunctions(ExtensionLoader &loader);
 	static void RegisterWeaklyConnectedComponentTableFunction(ExtensionLoader &loader);
 	static void RegisterPageRankTableFunction(ExtensionLoader &loader);
+	static void RegisterStronglyConnectedComponentTableFunction(ExtensionLoader &loader);
 	static void RegisterSummarizePropertyGraphTableFunction(ExtensionLoader &loader);
 };
 
