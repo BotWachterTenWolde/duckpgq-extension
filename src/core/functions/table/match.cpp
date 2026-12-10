@@ -19,6 +19,7 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
@@ -1902,6 +1903,8 @@ struct PGQElementBinding {
 struct PGQMatchFunctionContext {
 	const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> *element_tables = nullptr;
 	case_insensitive_map_t<PGQElementBinding> element_bindings;
+	//! The struct a bare element variable is replaced with, per variable whose table is in the catalog.
+	case_insensitive_map_t<string> element_struct_sql;
 	case_insensitive_set_t path_variables;
 	//! The expression MATCHNUM() is replaced with; empty when it is not rewritten in this pass.
 	string matchnum_sql;
@@ -2009,9 +2012,73 @@ static void PGQRewriteElementId(unique_ptr<ParsedExpression> &expression, const 
 	                        "element_id(" + variable + ")");
 }
 
-// Rewrites ELEMENT_ID(<element variable>) and MATCHNUM() in [expression]. [column] is set for an expression of the
-// COLUMNS clause, [top_level] for the whole expression of a column. Inside the WHERE of a quantified edge,
-// [local_edge] is that edge's variable, which there denotes the one edge the WHERE is evaluated for.
+// The whole element of every element variable: a struct of every column of its element table, as DuckDB builds one
+// for a table reference. A table that is not in the catalog is left out.
+static void PGQCollectElementStructs(ClientContext &client_context, PGQMatchFunctionContext &context) {
+	for (auto &entry : *context.element_tables) {
+		auto table_entry = GetPropertyGraphTableEntry(client_context, *entry.second);
+		if (!table_entry) {
+			continue;
+		}
+		vector<string> fields;
+		for (auto &column : table_entry->GetColumns().Logical()) {
+			auto name = column.GetName();
+			fields.push_back(DuckPGQSQL::Identifier(name) + " := " + DuckPGQSQL::Column(name, entry.first));
+		}
+		context.element_struct_sql[entry.first] = "struct_pack(" + StringUtil::Join(fields, ", ") + ")";
+	}
+}
+
+// Rewrites a bare element variable, the whole element, into the struct of its row. Left to DuckDB, the name would
+// bind to a column of that name in any element table first. A group variable is left as it is; see
+// PGQRewriteMatchFunctions for the flags.
+static void PGQRewriteElementReference(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
+                                       bool top_level, const string &local_edge) {
+	auto &column_names = expression->Cast<ColumnRefExpression>().ColumnNames();
+	if (column_names.size() != 1) {
+		return;
+	}
+	auto variable = column_names[0].GetIdentifierName();
+	auto element_struct = context.element_struct_sql.find(variable);
+	auto binding = context.element_bindings.find(variable);
+	if (element_struct == context.element_struct_sql.end() || binding == context.element_bindings.end()) {
+		return;
+	}
+	// A path variable of the same name takes precedence, as in p = ... (p:Person) ... vertices(p).
+	if (context.path_variables.count(variable)) {
+		return;
+	}
+	if (!binding->second.singleton && !StringUtil::CIEquals(variable, local_edge)) {
+		return;
+	}
+	PGQReplaceMatchFunction(expression,
+	                        DuckPGQSQL::ParseExpression(element_struct->second, "DuckPGQ MATCH element reference"),
+	                        top_level, variable);
+}
+
+static void PGQRewriteMatchFunctions(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
+                                     bool column, bool top_level, const string &local_edge);
+
+// Rewrites the body of [lambda], in which its parameters shadow the element variables of the same name.
+static void PGQRewriteLambda(LambdaExpression &lambda, const PGQMatchFunctionContext &context, bool column,
+                             const string &local_edge) {
+	string error;
+	auto parameters = lambda.ExtractColumnRefExpressions(error);
+	if (!error.empty()) {
+		// DuckDB reports the invalid parameter list.
+		return;
+	}
+	auto body_context = context;
+	for (auto &parameter : parameters) {
+		body_context.element_struct_sql.erase(
+		    parameter.get().Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName());
+	}
+	PGQRewriteMatchFunctions(lambda.RightMutable(), body_context, column, false, local_edge);
+}
+
+// Rewrites ELEMENT_ID(<element variable>), MATCHNUM() and bare element variables in [expression]. [column] is set
+// for an expression of the COLUMNS clause, [top_level] for the whole expression of a column. Inside the WHERE of a
+// quantified edge, [local_edge] is that edge's variable, which there denotes the one edge the WHERE is evaluated for.
 static void PGQRewriteMatchFunctions(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
                                      bool column, bool top_level, const string &local_edge) {
 	if (!expression) {
@@ -2022,6 +2089,14 @@ static void PGQRewriteMatchFunctions(unique_ptr<ParsedExpression> &expression, c
 			PGQRewriteMatchFunctions(child, context, column, false, local_edge);
 		});
 	};
+	if (expression->GetExpressionClass() == ExpressionClass::COLUMN_REF && context.element_tables) {
+		PGQRewriteElementReference(expression, context, top_level, local_edge);
+		return;
+	}
+	if (expression->GetExpressionClass() == ExpressionClass::LAMBDA) {
+		PGQRewriteLambda(expression->Cast<LambdaExpression>(), context, column, local_edge);
+		return;
+	}
 	if (expression->GetExpressionClass() != ExpressionClass::FUNCTION) {
 		recurse();
 		return;
@@ -2055,7 +2130,7 @@ static void PGQRewriteMatchFunctions(vector<unique_ptr<PathReference>> &path_lis
 	}
 }
 
-// Rewrites ELEMENT_ID and MATCHNUM in every expression of [ref].
+// Rewrites ELEMENT_ID, MATCHNUM and bare element variables in every expression of [ref].
 static void PGQRewriteMatchFunctions(MatchExpression &ref, const PGQMatchFunctionContext &context) {
 	for (auto &path_pattern : ref.path_patterns) {
 		PGQRewriteMatchFunctions(path_pattern->path_elements, context);
@@ -2170,11 +2245,13 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 		CheckColumnBinding(*pg_table, *ref, alias_to_vertex_and_edge_tables);
 		PGQResolvePropertyRefs(*ref, alias_to_vertex_and_edge_tables);
 
-		// ELEMENT_ID of an element variable becomes an expression over its rowid, before the path translation consumes
-		// the element WHERE clauses and before vertex-join elimination, which keeps a vertex whose rowid is used.
+		// ELEMENT_ID of an element variable becomes an expression over its rowid, and a bare element variable the
+		// struct of its row, before the path translation consumes the element WHERE clauses and before vertex-join
+		// elimination, which keeps a vertex whose rowid is used.
 		PGQMatchFunctionContext function_context;
 		function_context.element_tables = &alias_to_vertex_and_edge_tables;
 		function_context.matchnum_sql = matchnum_sql;
+		PGQCollectElementStructs(context, function_context);
 		for (auto &path_pattern : ref->path_patterns) {
 			PGQCollectElementBindings(path_pattern->path_elements, function_context, false);
 		}
