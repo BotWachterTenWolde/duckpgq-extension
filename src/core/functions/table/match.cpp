@@ -1663,7 +1663,7 @@ bool PGQBranchConnects(MatchExpression &branch, const CreatePropertyGraphInfo &p
 			auto prev_entry = pg_table.label_map.find(prev_vertex.label);
 			auto next_entry = pg_table.label_map.find(next_vertex.label);
 			if (prev_entry == pg_table.label_map.end() || next_entry == pg_table.label_map.end()) {
-				// Unlabeled or unknown: left to the translation.
+				// An unknown label is reported by the translation.
 				continue;
 			}
 			auto edge_label =
@@ -1866,7 +1866,9 @@ static vector<unique_ptr<MatchExpression>> PGQExpandLabelDisjunctions(MatchExpre
 				PGQSetLabels(*element, *group->second);
 			}
 		}
-		if (!PGQBranchConnects(*branch, pg_table)) {
+		// The vertices without a label are resolved in the branch, so that a branch where no table fits one of them is
+		// left out, and its edges are then checked with the tables of all their endpoints.
+		if (!PGQTryResolveVertexLabels(branch->path_patterns, pg_table) || !PGQBranchConnects(*branch, pg_table)) {
 			continue;
 		}
 		for (auto &path_pattern : branch->path_patterns) {

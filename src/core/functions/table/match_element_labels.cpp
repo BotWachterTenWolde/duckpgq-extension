@@ -226,37 +226,62 @@ static void PGQTakeDeclaredLabel(PathElement &element, const case_insensitive_ma
 	}
 }
 
-// Resolve the vertex patterns that are still without a label. The occurrences of a variable denote one element
-// (4.7.4), so the edge patterns next to all of them narrow its table together; an anonymous vertex is narrowed by its
-// own edges only. All candidates are collected before any label is set, so only labels written or declared in the
-// MATCH narrow them and the result does not depend on the order of the patterns.
-static void PGQResolveVertexLabels(vector<vector<PathElement *>> &patterns, const CreatePropertyGraphInfo &pg_table) {
+// The candidates of the vertex patterns of a MATCH that are still without a label. The occurrences of a variable
+// denote one element (4.7.4), so the edge patterns next to all of them narrow its table together; an anonymous vertex
+// is narrowed by its own edges only. All candidates are collected before any label is set, so only labels written or
+// declared in the MATCH narrow them and the result does not depend on the order of the patterns.
+struct PGQUnlabeledVertices {
 	case_insensitive_map_t<PGQVertexCandidates> variable_candidates;
+	vector<reference<PathElement>> variable_occurrences;
 	vector<std::pair<reference<PathElement>, PGQVertexCandidates>> anonymous_candidates;
-	vector<reference<PathElement>> unlabeled;
-	for (auto &elements : patterns) {
-		for (idx_t i = 0; i < elements.size(); i++) {
-			auto &vertex = *elements[i];
-			if (vertex.match_type != PGQMatchType::MATCH_VERTEX || !vertex.label.empty()) {
-				continue;
+
+	PGQUnlabeledVertices(vector<vector<PathElement *>> &patterns, const CreatePropertyGraphInfo &pg_table) {
+		for (auto &elements : patterns) {
+			for (idx_t i = 0; i < elements.size(); i++) {
+				auto &vertex = *elements[i];
+				if (vertex.match_type != PGQMatchType::MATCH_VERTEX || !vertex.label.empty()) {
+					continue;
+				}
+				if (vertex.anonymous) {
+					anonymous_candidates.emplace_back(vertex, PGQVertexCandidates());
+					PGQNarrowByAdjacentEdges(anonymous_candidates.back().second, elements, i, pg_table);
+					continue;
+				}
+				PGQNarrowByAdjacentEdges(variable_candidates[vertex.variable_binding], elements, i, pg_table);
+				variable_occurrences.push_back(vertex);
 			}
-			if (vertex.anonymous) {
-				anonymous_candidates.emplace_back(vertex, PGQVertexCandidates());
-				PGQNarrowByAdjacentEdges(anonymous_candidates.back().second, elements, i, pg_table);
-				continue;
-			}
-			PGQNarrowByAdjacentEdges(variable_candidates[vertex.variable_binding], elements, i, pg_table);
-			unlabeled.push_back(vertex);
 		}
 	}
-	for (auto &vertex : unlabeled) {
-		vertex.get().label =
-		    PGQResolveVertexLabel(vertex.get(), variable_candidates[vertex.get().variable_binding], pg_table);
+
+	//! Whether some vertex has labelled edges next to it and no vertex table that all of them can end at.
+	bool AnyWithoutTable() const {
+		auto without_table = [](const PGQVertexCandidates &candidates) {
+			return !candidates.edges.empty() && candidates.tables.empty();
+		};
+		for (auto &entry : variable_candidates) {
+			if (without_table(entry.second)) {
+				return true;
+			}
+		}
+		for (auto &entry : anonymous_candidates) {
+			if (without_table(entry.second)) {
+				return true;
+			}
+		}
+		return false;
 	}
-	for (auto &entry : anonymous_candidates) {
-		entry.first.get().label = PGQResolveVertexLabel(entry.first.get(), entry.second, pg_table);
+
+	//! Give every vertex its one candidate table, or throw a BinderException when it has none or more than one.
+	void Resolve(const CreatePropertyGraphInfo &pg_table) {
+		for (auto &vertex : variable_occurrences) {
+			vertex.get().label =
+			    PGQResolveVertexLabel(vertex.get(), variable_candidates[vertex.get().variable_binding], pg_table);
+		}
+		for (auto &entry : anonymous_candidates) {
+			entry.first.get().label = PGQResolveVertexLabel(entry.first.get(), entry.second, pg_table);
+		}
 	}
-}
+};
 
 // Resolve the edge patterns of one path pattern that are still without a label, from their resolved endpoints.
 static void PGQResolveEdgeLabels(vector<PathElement *> &elements, CreatePropertyGraphInfo &pg_table) {
@@ -279,7 +304,9 @@ static void PGQResolveEdgeLabels(vector<PathElement *> &elements, CreateProperty
 // to exactly one table, so a pattern that could bind to more than one is ambiguous. A label declared for the variable
 // comes first; then vertices are resolved, from the labelled edges next to them, and last the edges, from the tables
 // of their endpoints.
-void PGQResolveElementLabels(vector<unique_ptr<PathPattern>> &path_patterns, CreatePropertyGraphInfo &pg_table) {
+// The element patterns of each path pattern, those without a label given the label declared for their variable.
+static vector<vector<PathElement *>> PGQTakeDeclaredLabels(vector<unique_ptr<PathPattern>> &path_patterns,
+                                                           CreatePropertyGraphInfo &pg_table) {
 	const auto declared_labels = PGQDeclaredLabels(path_patterns, pg_table);
 	vector<vector<PathElement *>> patterns;
 	for (auto &path_pattern : path_patterns) {
@@ -291,10 +318,25 @@ void PGQResolveElementLabels(vector<unique_ptr<PathPattern>> &path_patterns, Cre
 			}
 		}
 	}
-	PGQResolveVertexLabels(patterns, pg_table);
+	return patterns;
+}
+
+void PGQResolveElementLabels(vector<unique_ptr<PathPattern>> &path_patterns, CreatePropertyGraphInfo &pg_table) {
+	auto patterns = PGQTakeDeclaredLabels(path_patterns, pg_table);
+	PGQUnlabeledVertices(patterns, pg_table).Resolve(pg_table);
 	for (auto &elements : patterns) {
 		PGQResolveEdgeLabels(elements, pg_table);
 	}
+}
+
+bool PGQTryResolveVertexLabels(vector<unique_ptr<PathPattern>> &path_patterns, CreatePropertyGraphInfo &pg_table) {
+	auto patterns = PGQTakeDeclaredLabels(path_patterns, pg_table);
+	PGQUnlabeledVertices vertices(patterns, pg_table);
+	if (vertices.AnyWithoutTable()) {
+		return false;
+	}
+	vertices.Resolve(pg_table);
+	return true;
 }
 
 } // namespace duckdb

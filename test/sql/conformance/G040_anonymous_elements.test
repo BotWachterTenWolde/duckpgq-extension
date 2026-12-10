@@ -320,6 +320,25 @@ A	Delft
 B	Bolt
 C	Ede
 
+# A branch of a label disjunction in which no vertex table fits the unlabeled vertex matches no rows, as a branch whose
+# labelled tables do not connect.
+query II rowsort
+FROM GRAPH_TABLE (social MATCH (a:Company)<-[e:WorksAt|Knows]-(p) COLUMNS (a.name, p.name));
+----
+Acme	A
+Bolt	B
+
+query II rowsort
+FROM GRAPH_TABLE (social MATCH (a:Person|Company)-[w:WorksAt]->(c) COLUMNS (a.name, c.name));
+----
+A	Acme
+B	Bolt
+
+statement error
+FROM GRAPH_TABLE (social MATCH (a:Company|City)-[e:WorksAt|LivesIn]->(c) COLUMNS (c.name));
+----
+Binder Error: No combination of the labels of the label disjunctions in the pattern is connected by the edge tables of property graph social
+
 # An unsupported path mode is reported before an element that cannot be resolved, in whichever pattern it is.
 statement error
 FROM GRAPH_TABLE (social MATCH (x)-[]->(y), TRAIL (a:Person)-[k:Knows]->{1,2}(b:Person) COLUMNS (a.name));

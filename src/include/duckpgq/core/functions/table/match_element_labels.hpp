@@ -35,4 +35,9 @@ bool PGQEdgeTableConnects(const PropertyGraphTable &edge_table, PGQMatchType dir
 //! BinderException when there is no such table or more than one.
 void PGQResolveElementLabels(vector<unique_ptr<PathPattern>> &path_patterns, CreatePropertyGraphInfo &pg_table);
 
+//! Give the vertex patterns of one branch of a label disjunction their labels, as PGQResolveElementLabels does. Returns
+//! false when no vertex table fits the labelled edges next to some vertex, so that the branch matches no rows; the
+//! patterns may then have been given some labels. Throws when a vertex is ambiguous.
+bool PGQTryResolveVertexLabels(vector<unique_ptr<PathPattern>> &path_patterns, CreatePropertyGraphInfo &pg_table);
+
 } // namespace duckdb
