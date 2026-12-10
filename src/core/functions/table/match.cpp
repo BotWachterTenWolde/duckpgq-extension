@@ -1680,15 +1680,7 @@ bool PGQBranchConnects(MatchExpression &branch, const CreatePropertyGraphInfo &p
 			}
 			bool connects = false;
 			for (auto &edge_table : edge_tables) {
-				if (edge.match_type == PGQMatchType::MATCH_EDGE_LEFT_RIGHT) {
-					connects = PGQEdgeTableConnects(*edge_table, PGQMatchType::MATCH_EDGE_RIGHT, prev_entry->second,
-					                                next_entry->second) &&
-					           PGQEdgeTableConnects(*edge_table, PGQMatchType::MATCH_EDGE_LEFT, prev_entry->second,
-					                                next_entry->second);
-				} else {
-					connects =
-					    PGQEdgeTableConnects(*edge_table, edge.match_type, prev_entry->second, next_entry->second);
-				}
+				connects = PGQEdgeTableConnects(*edge_table, edge.match_type, prev_entry->second, next_entry->second);
 				if (connects) {
 					break;
 				}

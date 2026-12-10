@@ -25,31 +25,6 @@ bool PGQVariableIsLabel(const PathElement &element, const CreatePropertyGraphInf
 	return !element.anonymous && pg_table.label_map.find(element.variable_binding) != pg_table.label_map.end();
 }
 
-bool PGQEdgeTableConnects(const PropertyGraphTable &edge_table, PGQMatchType direction,
-                          const shared_ptr<PropertyGraphTable> &prev_table,
-                          const shared_ptr<PropertyGraphTable> &next_table) {
-	bool forward = PGQSameVertexTable(edge_table.source_pg_table, prev_table) &&
-	               PGQSameVertexTable(edge_table.destination_pg_table, next_table);
-	bool backward = PGQSameVertexTable(edge_table.source_pg_table, next_table) &&
-	                PGQSameVertexTable(edge_table.destination_pg_table, prev_table);
-	switch (direction) {
-	case PGQMatchType::MATCH_EDGE_RIGHT:
-		return forward;
-	case PGQMatchType::MATCH_EDGE_LEFT:
-		return backward;
-	default:
-		return forward || backward;
-	}
-}
-
-static vector<Identifier> PGQMainLabels(const vector<shared_ptr<PropertyGraphTable>> &tables) {
-	vector<Identifier> labels;
-	for (auto &table : tables) {
-		labels.push_back(table->main_label);
-	}
-	return labels;
-}
-
 // Whether a row of vertex_table can be the end of an edge of edge_table that an edge pattern with the given direction
 // matches. vertex_is_next tells which end: the vertex pattern written after the edge pattern, or the one before it.
 // other_table is the table of the vertex pattern at the other end, when it is known.
@@ -74,6 +49,20 @@ static bool PGQEdgeTableEndsAt(const PropertyGraphTable &edge_table, PGQMatchTyp
 	default:
 		return forward || backward;
 	}
+}
+
+bool PGQEdgeTableConnects(const PropertyGraphTable &edge_table, PGQMatchType direction,
+                          const shared_ptr<PropertyGraphTable> &prev_table,
+                          const shared_ptr<PropertyGraphTable> &next_table) {
+	return PGQEdgeTableEndsAt(edge_table, direction, true, next_table, prev_table);
+}
+
+static vector<Identifier> PGQMainLabels(const vector<shared_ptr<PropertyGraphTable>> &tables) {
+	vector<Identifier> labels;
+	for (auto &table : tables) {
+		labels.push_back(table->main_label);
+	}
+	return labels;
 }
 
 // The vertex tables an unlabeled vertex variable can bind to, as far as the labelled edge patterns next to its

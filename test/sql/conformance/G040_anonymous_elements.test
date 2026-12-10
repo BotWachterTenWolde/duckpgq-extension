@@ -305,6 +305,12 @@ FROM GRAPH_TABLE (social MATCH (a:Person)<-[w:WorksAt]->(c) COLUMNS (c.name));
 ----
 Binder Error: Vertex pattern (c) has no label and no vertex table of property graph social is an endpoint of <-[w:WorksAt]-> in that direction
 
+# The same holds for an unlabeled <-[]->: no edge table connects two different tables in both directions.
+statement error
+FROM GRAPH_TABLE (social MATCH (a:Person)<-[]->(c:Company) COLUMNS (c.name));
+----
+Binder Error: Edge pattern <-[]-> has no label and no edge table of property graph social connects Person and Company in that direction
+
 # With a label disjunction on the edge, each table of the disjunction decides the vertex of its own branch.
 query II rowsort
 FROM GRAPH_TABLE (social MATCH (a:Person)-[e:WorksAt|LivesIn]->(c) COLUMNS (a.name, c.name));

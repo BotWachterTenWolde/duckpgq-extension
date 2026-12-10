@@ -25,7 +25,8 @@ bool PGQSameVertexTable(const shared_ptr<PropertyGraphTable> &reference, const s
 //! A named element whose variable is a registered label keeps the historical DuckPGQ reading (a) == (a:a).
 bool PGQVariableIsLabel(const PathElement &element, const CreatePropertyGraphInfo &pg_table);
 
-//! Whether edge_table connects prev_table and next_table in the direction of the edge pattern.
+//! Whether edge_table connects prev_table and next_table in the direction of the edge pattern; <-[]->, which is
+//! matched as an edge in each direction, needs both.
 bool PGQEdgeTableConnects(const PropertyGraphTable &edge_table, PGQMatchType direction,
                           const shared_ptr<PropertyGraphTable> &prev_table,
                           const shared_ptr<PropertyGraphTable> &next_table);
