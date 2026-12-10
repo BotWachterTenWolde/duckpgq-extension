@@ -32,7 +32,7 @@ static int16_t InitialiseBellmanFord(const DataChunk &args, int64_t input_size, 
 }
 
 template <typename T>
-int64_t UpdateOneLane(T &n_dist, T v_dist, T weight) {
+bool UpdateOneLane(T &n_dist, T v_dist, T weight) {
 	T new_dist = v_dist + weight;
 	bool better = new_dist < n_dist;
 	T min = better ? new_dist : n_dist;
