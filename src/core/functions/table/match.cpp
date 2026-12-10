@@ -1825,10 +1825,6 @@ static vector<unique_ptr<MatchExpression>> PGQExpandLabelDisjunctions(MatchExpre
 			                              element->variable_binding);
 		}
 	}
-	for (auto &path_pattern : ref.path_patterns) {
-		PGQCheckDisjunctionPositions(path_pattern->path_elements);
-	}
-
 	idx_t combination_count = 1;
 	for (auto &variable : variable_order) {
 		combination_count *= variables[variable].groups.size();
@@ -2090,8 +2086,9 @@ unique_ptr<TableRef> PGQMatchFunction::MatchBindReplace(ClientContext &context, 
 	QualifiedName graph_name(Identifier(ref->pg_catalog), Identifier(ref->pg_schema), Identifier(ref->pg_name));
 	auto *pg_table = duckpgq_state->GetPropertyGraph(context, graph_name);
 
-	// What is not supported is reported before anything of the pattern is bound.
+	// What the path patterns cannot express is reported before anything of them is bound.
 	for (auto &path_pattern : ref->path_patterns) {
+		PGQCheckDisjunctionPositions(path_pattern->path_elements);
 		PGQCheckPathModeSupport(*path_pattern);
 	}
 	auto branches = PGQExpandLabelDisjunctions(*ref, *pg_table);
