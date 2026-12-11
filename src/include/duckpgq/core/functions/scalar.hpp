@@ -13,6 +13,7 @@ struct CoreScalarFunctions {
 		RegisterIterativeLengthScalarFunction(loader);
 		RegisterIterativeLength2ScalarFunction(loader);
 		RegisterIterativeLengthBidirectionalScalarFunction(loader);
+		RegisterKCoreScalarFunction(loader);
 		RegisterLocalClusteringCoefficientScalarFunction(loader);
 		RegisterReachabilityScalarFunction(loader);
 		RegisterShortestPathScalarFunction(loader);
@@ -30,6 +31,7 @@ private:
 	static void RegisterIterativeLengthScalarFunction(ExtensionLoader &loader);
 	static void RegisterIterativeLength2ScalarFunction(ExtensionLoader &loader);
 	static void RegisterIterativeLengthBidirectionalScalarFunction(ExtensionLoader &loader);
+	static void RegisterKCoreScalarFunction(ExtensionLoader &loader);
 	static void RegisterLocalClusteringCoefficientScalarFunction(ExtensionLoader &loader);
 	static void RegisterReachabilityScalarFunction(ExtensionLoader &loader);
 	static void RegisterShortestPathScalarFunction(ExtensionLoader &loader);
