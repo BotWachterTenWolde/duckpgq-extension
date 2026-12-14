@@ -35,7 +35,7 @@ FROM GRAPH_TABLE (pg MATCH SHORTEST 99999999999 (a:Person)-[e:knows]->+(b:Person
 ----
 Parser Error: SHORTEST k supports a k of at most 2147483647, got 99999999999
 
-# The largest supported k parses; finding k shortest paths is not implemented and returns no rows.
+# The largest supported k parses; the search for k shortest paths then raises a not-implemented error.
 statement error
 FROM GRAPH_TABLE (pg MATCH SHORTEST 2147483647 (a:Person)-[e:knows]->+(b:Person) COLUMNS (a.id, b.id));
 ----
