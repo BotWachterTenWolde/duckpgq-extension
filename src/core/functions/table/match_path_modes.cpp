@@ -243,6 +243,8 @@ string PathModePathsSQL(PathModeContext &context, const PropertyGraphTable &edge
 //! two different vertices a shortest walk repeats no vertex. From a vertex to itself it is the path of length 0 under
 //! a lower bound of 0, and a cycle under a lower bound of 1: directed it repeats only its first vertex, undirected it
 //! may walk one edge forth and back, which is no trail. ACYCLIC excludes the cycle, see ApplyQuantifiedEdgeMode.
+//! The pairs of different vertices are not split off onto the search: to find the closed trails the enumeration grows
+//! every trail from the start vertex anyway, so it would cost as much as it does for all pairs.
 bool ShortestWalkSatisfiesMode(PGQPathMode mode, const PathElement &edge, const SubPath &edge_subpath) {
 	if (edge_subpath.lower == 0) {
 		return true;
