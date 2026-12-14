@@ -3,7 +3,6 @@
 #include "duckpgq/core/functions/function_data/leiden_function_data.hpp"
 #include <duckpgq/core/functions/scalar.hpp>
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
-#include <duckpgq/core/utils/loop_interrupt_check.hpp>
 #include <duckpgq/core/utils/memory_reservation.hpp>
 
 #include <algorithm>
@@ -34,6 +33,27 @@ namespace duckdb {
 // reservation of its owner (a LeidenGraph, or RunLeiden), the arrays of a phase by a reservation of that phase. Lists
 // that grow (the touched communities, the free community ids) are given their largest possible capacity up front.
 namespace {
+
+//! Calls InterruptCheck every CHECK_INTERVAL steps of a loop, so that the query can be cancelled and
+//! max_execution_time holds without a check on every step of an inner loop
+class LoopInterruptCheck {
+public:
+	explicit LoopInterruptCheck(ClientContext &context) : context(context) {
+	}
+
+public:
+	void Step() {
+		if (++steps == CHECK_INTERVAL) {
+			steps = 0;
+			context.InterruptCheck();
+		}
+	}
+
+private:
+	static constexpr idx_t CHECK_INTERVAL = 1024;
+	ClientContext &context;
+	idx_t steps = 0;
+};
 
 template <class ID>
 struct LeidenGraph {

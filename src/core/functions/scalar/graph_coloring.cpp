@@ -4,7 +4,7 @@
 #include <duckpgq/core/functions/scalar.hpp>
 #include <duckpgq/core/utils/csr_vertex_values.hpp>
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
-#include <duckpgq/core/utils/loop_interrupt_check.hpp>
+#include <duckpgq/core/utils/interrupt_checker.hpp>
 #include <duckpgq/core/utils/memory_reservation.hpp>
 
 namespace duckdb {
@@ -37,10 +37,10 @@ static unsafe_vector<idx_t> LargestFirstOrder(ClientContext &context, const int6
 	DuckPGQMemoryReservation memory(context);
 	memory.Reserve(vertex_count * sizeof(idx_t));
 	unsafe_vector<idx_t> degree(vertex_count);
-	LoopInterruptCheck interrupt_check(context);
+	InterruptChecker interrupt(context);
 	max_degree = 0;
 	for (idx_t u = 0; u < vertex_count; u++) {
-		interrupt_check.Step();
+		interrupt.Step(1 + NumericCast<idx_t>(v[u + 1] - v[u]));
 		degree[u] = Degree(v, e, u);
 		max_degree = MaxValue(max_degree, degree[u]);
 	}
@@ -79,9 +79,9 @@ static void ColorGreedily(ClientContext &context, const int64_t *v, const vector
 	memory.Reserve((max_degree + 1) * sizeof(idx_t));
 	unsafe_vector<idx_t> taken_by(max_degree + 1, DConstants::INVALID_INDEX);
 	std::fill(color.begin(), color.end(), -1);
-	LoopInterruptCheck interrupt_check(context);
+	InterruptChecker interrupt(context);
 	for (auto u : order) {
-		interrupt_check.Step();
+		interrupt.Step(1 + NumericCast<idx_t>(v[u + 1] - v[u]));
 		for (auto i = v[u]; i < v[u + 1]; i++) {
 			auto w = NumericCast<idx_t>(e[NumericCast<idx_t>(i)]);
 			if (w != u && color[w] >= 0) {
