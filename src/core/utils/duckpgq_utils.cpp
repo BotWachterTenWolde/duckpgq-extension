@@ -71,6 +71,35 @@ shared_ptr<PropertyGraphTable> ValidateSourceNodeAndEdgeTable(ClientContext &con
 	return edge_pg_entry;
 }
 
+shared_ptr<PropertyGraphTable> ValidateSingleSourceEdgeTable(ClientContext &context, const string &function_name,
+                                                             const vector<Value> &inputs, idx_t source_index) {
+	static constexpr idx_t GRAPH_AND_LABEL_COUNT = 3;
+	for (idx_t i = 0; i < GRAPH_AND_LABEL_COUNT; i++) {
+		if (inputs[i].IsNull()) {
+			throw InvalidInputException("%s: the graph and labels must not be NULL", function_name);
+		}
+	}
+	if (inputs[source_index].IsNull()) {
+		throw InvalidInputException("%s: the source vertex must not be NULL", function_name);
+	}
+	auto pg_name = StringValue::Get(inputs[0]);
+	auto node_label = StringUtil::Lower(StringValue::Get(inputs[1]));
+	auto edge_label = StringUtil::Lower(StringValue::Get(inputs[2]));
+	auto edge_pg_entry = ValidateSourceNodeAndEdgeTable(context, pg_name, node_label, edge_label);
+	if (!edge_pg_entry->source_pg_table->SameTableIdentity(*edge_pg_entry->destination_pg_table)) {
+		throw InvalidInputException("%s: edge table %s connects two different vertex tables; its source and "
+		                            "destination must be the same vertex table",
+		                            function_name, edge_label);
+	}
+	return edge_pg_entry;
+}
+
+string SourceVertexRowidSQL(const PropertyGraphTable &vertex_table, const Identifier &key, const Value &source) {
+	return "(SELECT " + DuckPGQSQL::Column(string("rowid"), string("__src")) + " FROM " +
+	       DuckPGQSQL::TableRef(vertex_table, string("__src")) + " WHERE " + DuckPGQSQL::Column(key, string("__src")) +
+	       " = " + source.ToSQLString() + ")";
+}
+
 unique_ptr<SelectNode> CreateSelectNode(const shared_ptr<PropertyGraphTable> &edge_pg_entry,
                                         const string &function_name, const string &function_alias, int32_t csr_id,
                                         const string &extra_arguments) {
