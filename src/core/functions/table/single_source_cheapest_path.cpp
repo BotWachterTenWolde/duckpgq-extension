@@ -1,4 +1,4 @@
-#include "duckpgq/core/functions/table/dijkstra.hpp"
+#include "duckpgq/core/functions/table/single_source_cheapest_path.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/function/table_function.hpp"
 
@@ -9,10 +9,13 @@
 
 namespace duckdb {
 
-unique_ptr<TableRef> DijkstraFunction::DijkstraBindReplace(ClientContext &context, TableFunctionBindInput &input) {
+unique_ptr<TableRef>
+SingleSourceCheapestPathFunction::SingleSourceCheapestPathBindReplace(ClientContext &context,
+                                                                      TableFunctionBindInput &input) {
+	auto name = input.table_function.GetName().GetIdentifierName();
 	for (idx_t i = 0; i < 4; i++) {
 		if (input.inputs[i].IsNull()) {
-			throw InvalidInputException("dijkstra: the graph, labels and weight property must not be NULL");
+			throw InvalidInputException("%s: the graph, labels and weight property must not be NULL", name);
 		}
 	}
 	auto pg_name = StringValue::Get(input.inputs[0]);
@@ -21,18 +24,18 @@ unique_ptr<TableRef> DijkstraFunction::DijkstraBindReplace(ClientContext &contex
 	auto weight_property = StringValue::Get(input.inputs[3]);
 	auto &source_key = input.inputs[4];
 	if (source_key.IsNull()) {
-		throw InvalidInputException("dijkstra: the source vertex must not be NULL");
+		throw InvalidInputException("%s: the source vertex must not be NULL", name);
 	}
 
 	auto edge_pg_entry = ValidateVertexAndEdgeTable(context, pg_name, node_table, edge_table);
 
 	auto weight_column = edge_pg_entry->FindPropertyColumn(Identifier(weight_property));
 	if (!weight_column) {
-		throw InvalidInputException("dijkstra: %s is not a property of edge table %s", weight_property, edge_table);
+		throw InvalidInputException("%s: %s is not a property of edge table %s", name, weight_property, edge_table);
 	}
 	auto table_entry = GetPropertyGraphTableEntry(context, *edge_pg_entry);
 	if (!table_entry) {
-		throw InvalidInputException("dijkstra: edge table %s is not a table", edge_table);
+		throw InvalidInputException("%s: edge table %s is not a table", name, edge_table);
 	}
 	auto weight_type = table_entry->GetColumn(*weight_column).GetType();
 	bool integer_weights;
@@ -41,7 +44,7 @@ unique_ptr<TableRef> DijkstraFunction::DijkstraBindReplace(ClientContext &contex
 	} else if (weight_type.IsNumeric()) {
 		integer_weights = false;
 	} else {
-		throw InvalidInputException("dijkstra: the weight property %s has type %s; it must be a number",
+		throw InvalidInputException("%s: the weight property %s has type %s; it must be a number", name,
 		                            weight_property, weight_type.ToString());
 	}
 
@@ -58,7 +61,7 @@ unique_ptr<TableRef> DijkstraFunction::DijkstraBindReplace(ClientContext &contex
 	auto &key = edge_pg_entry->source_pk[0];
 	std::ostringstream query;
 	query << "SELECT " << DuckPGQSQL::Column(key, string("__v")) << ", add("
-	      << DuckPGQSQL::Column(string("temp"), string("__x")) << ", dijkstra(" << csr_id << ", "
+	      << DuckPGQSQL::Column(string("temp"), string("__x")) << ", " << name << "(" << csr_id << ", "
 	      << DuckPGQSQL::Column(string("source"), string("__s")) << ", "
 	      << DuckPGQSQL::Column(string("rowid"), string("__v")) << ", " << (integer_weights ? "true" : "false")
 	      << ")) AS distance FROM " << DuckPGQSQL::TableRef(vertex_table, string("__v")) << " CROSS JOIN "
@@ -69,14 +72,14 @@ unique_ptr<TableRef> DijkstraFunction::DijkstraBindReplace(ClientContext &contex
 	auto select_statement = DuckPGQSQL::ParseSelect(query.str());
 	auto select_node = unique_ptr_cast<QueryNode, SelectNode>(std::move(select_statement->node));
 
-	return CreateTableFunctionSubquery(std::move(select_node), std::move(cte), "csr_cte", "dijkstra");
+	return CreateTableFunctionSubquery(std::move(select_node), std::move(cte), "csr_cte", name);
 }
 
 //------------------------------------------------------------------------------
 // Register functions
 //------------------------------------------------------------------------------
-void CoreTableFunctions::RegisterDijkstraTableFunction(ExtensionLoader &loader) {
-	loader.RegisterFunction(DijkstraFunction());
+void CoreTableFunctions::RegisterSingleSourceCheapestPathTableFunctions(ExtensionLoader &loader) {
+	loader.RegisterFunction(SingleSourceCheapestPathFunction("dijkstra"));
 }
 
 } // namespace duckdb

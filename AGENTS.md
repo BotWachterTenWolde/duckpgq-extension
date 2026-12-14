@@ -116,7 +116,8 @@ what the syntax decides; anything that needs the catalog or the graph is checked
   `ELEMENT_ID`, `MATCHNUM` and bare element variables are rewritten in `match_element_rewrite.cpp`
   (`PGQRewriteMatchFunctions`).
 - Algorithm front ends: `pagerank.cpp`, `weakly_connected_component.cpp`, `strongly_connected_component.cpp`,
-  `local_clustering_coefficient.cpp`, `dijkstra.cpp`, each a `bind_replace` that builds SQL; and `pgq_scan.cpp`, the inspection functions `get_csr_v/e/w/ptr` and
+  `local_clustering_coefficient.cpp`, and `single_source_cheapest_path.cpp` (`SingleSourceCheapestPathFunction`, one
+  class for `dijkstra` and any other cheapest-path search from one source), each a `bind_replace` that builds SQL; and `pgq_scan.cpp`, the inspection functions `get_csr_v/e/w/ptr` and
   `get_pg_vtablenames/etablenames/vcolnames/ecolnames`.
 
 **Scalar functions** (`src/core/functions/scalar/`, bind data in `src/core/functions/function_data/`, headers in
@@ -125,8 +126,9 @@ construction (`csr_creation.cpp`: `create_csr_vertex`, `create_csr_edge`), `dele
 finding (`iterativelength.cpp`, `shortest_path.cpp` with the bounded variants, `cheapest_path_length.cpp`, and
 `iterativelength2`, `iterativelength_bidirectional`, `reachability`, which the translation does not generate), and
 the algorithm kernels (`pagerank.cpp`, `weakly_connected_component.cpp`, `strongly_connected_component.cpp`,
-`local_clustering_coefficient.cpp`, `dijkstra.cpp`).
-They read the CSR by the id in their first argument. No SQL generation and no graph lookups belong here.
+`local_clustering_coefficient.cpp`, `dijkstra.cpp`). A cheapest-path search from one source is only its search
+function, registered with `CreateSingleSourceCheapestPathFunction` (`single_source_cheapest_path.cpp`), which owns the
+bind, the once-per-query state and the output. They read the CSR by the id in their first argument. No SQL generation and no graph lookups belong here.
 
 **Optimizer and operator** (`src/core/optimizer/`, `src/core/operator/`). `FactorizedJoinOptimizer` rewrites
 aggregates over n:m joins, for every query on the connection (`docs/FACTORIZED_JOINS.md`); it may emit
@@ -190,7 +192,7 @@ the result. A test of the prepared path goes in `test/cpp/`.
   or a missing catalog), `TryGetPropertyGraphTableEntry` and `TryGetTableEntry` (null for anything that is not a
   table).
 - **CSR construction.** `compressed_sparse_row.hpp`: `CreateDirectedCSRCTE` (with `weight_sql` for a weighted
-  CSR, as `dijkstra.cpp` uses it), `CreateUndirectedCSRCTE` and their
+  CSR, as `single_source_cheapest_path.cpp` uses it), `CreateUndirectedCSRCTE` and their
   `Heterogeneous` forms (edge tables between two vertex tables, numbered by `PathFindingSourceCountSQL` /
   `PathFindingVertexCountSQL`), `CSRFilteredEdgesSQL` for a CSR over filtered edges, and the `CSR` class itself.
   In `match.cpp`, `GetPathFindingCSR` shares one CSR between quantified edges with the same table, direction and
