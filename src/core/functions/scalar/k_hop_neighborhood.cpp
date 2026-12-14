@@ -59,14 +59,13 @@ private:
 	DuckPGQMemoryReservation memory;
 };
 
-//! Breadth-first search from source that stops after k levels. A missing CSR or one without edges has no edges.
-static void SearchKHops(ClientContext &context, optional_ptr<CSR> csr, int64_t source, int64_t k,
-                        KHopNeighborhood &result) {
+//! Breadth-first search from source that stops after k levels. A CSR without edges (an empty edge table) has no edges.
+static void SearchKHops(ClientContext &context, CSR &csr, int64_t source, int64_t k, KHopNeighborhood &result) {
 	result.Add(source, 0);
-	if (!csr || !csr->initialized_e || k == 0) {
+	if (!csr.initialized_e || k == 0) {
 		return;
 	}
-	auto vertex_count = NumericCast<idx_t>(csr->vsize) - 2;
+	auto vertex_count = NumericCast<idx_t>(csr.vsize) - 2;
 	DuckPGQMemoryReservation visited_memory(context);
 	visited_memory.Reserve<uint64_t>(NumericCast<int64_t>((vertex_count + 63) / 64));
 	DuckPGQBitmap visited(vertex_count);
@@ -79,8 +78,8 @@ static void SearchKHops(ClientContext &context, optional_ptr<CSR> csr, int64_t s
 			break;
 		}
 		auto vertex = result.vertices[index];
-		for (int64_t edge = csr->v[vertex]; edge < csr->v[vertex + 1]; edge++) {
-			auto neighbour = csr->e[NumericCast<idx_t>(edge)];
+		for (int64_t edge = csr.v[vertex]; edge < csr.v[vertex + 1]; edge++) {
+			auto neighbour = csr.e[NumericCast<idx_t>(edge)];
 			if (visited.test(NumericCast<idx_t>(neighbour))) {
 				continue;
 			}
@@ -88,14 +87,6 @@ static void SearchKHops(ClientContext &context, optional_ptr<CSR> csr, int64_t s
 			result.Add(neighbour, distance + 1);
 		}
 	}
-}
-
-//! The number of vertices of the CSR, or -1 when there is no CSR to check a vertex against.
-static int64_t CSRVertexCount(optional_ptr<CSR> csr) {
-	if (!csr || !csr->initialized_v) {
-		return -1;
-	}
-	return NumericCast<int64_t>(csr->vsize) - 2;
 }
 
 //! k_hop_neighborhood(csr_id, source rowid, k): every vertex that the source reaches over at most k edges of the
@@ -106,7 +97,6 @@ static void KHopNeighborhoodFunction(DataChunk &args, ExpressionState &state, Ve
 	auto &context = state.GetContext();
 	auto duckpgq_state = GetDuckPGQState(context);
 	auto csr = duckpgq_state->TryGetCSR(info.csr_id);
-	auto vertex_count = CSRVertexCount(csr);
 
 	auto source_values = args.data[1].Values<int64_t>();
 	auto k_values = args.data[2].Values<int64_t>();
@@ -120,12 +110,17 @@ static void KHopNeighborhoodFunction(DataChunk &args, ExpressionState &state, Ve
 		if (!k.IsValid() || k.GetValue() < 0) {
 			throw InvalidInputException("k_hop_neighborhood: k must be a non-negative number of hops");
 		}
-		if (source.GetValue() < 0 || (vertex_count >= 0 && source.GetValue() >= vertex_count)) {
+		// Checked after the arguments, so that a direct call reports a wrong argument before a wrong CSR id.
+		if (!csr || !csr->initialized_v) {
+			throw InvalidInputException("k_hop_neighborhood: CSR %d does not exist", info.csr_id);
+		}
+		auto vertex_count = NumericCast<int64_t>(csr->vsize) - 2;
+		if (source.GetValue() < 0 || source.GetValue() >= vertex_count) {
 			throw InvalidInputException("k_hop_neighborhood: source vertex %d is outside the vertex range",
 			                            source.GetValue());
 		}
 		KHopNeighborhood neighborhood(context);
-		SearchKHops(context, csr, source.GetValue(), k.GetValue(), neighborhood);
+		SearchKHops(context, *csr, source.GetValue(), k.GetValue(), neighborhood);
 		idx_t index = 0;
 		for (auto &element : writer.WriteList(neighborhood.vertices.size())) {
 			element.WriteValue([&](auto &vertex_writer, auto &hops_writer) {
