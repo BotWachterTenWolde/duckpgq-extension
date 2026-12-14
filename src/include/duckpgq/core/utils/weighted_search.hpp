@@ -11,6 +11,7 @@
 #include "duckdb/common/operator/add.hpp"
 #include "duckpgq/common.hpp"
 #include "duckpgq/core/utils/compressed_sparse_row.hpp"
+#include "duckpgq/core/utils/interrupt_checker.hpp"
 #include "duckpgq/core/utils/memory_reservation.hpp"
 
 #include <algorithm>
@@ -30,10 +31,9 @@ void CheckNonNegativeWeight(T weight, const char *function_name) {
 
 template <class T>
 void CheckNonNegativeWeights(ClientContext &context, const vector<T> &weights, const char *function_name) {
+	InterruptChecker interrupt(context);
 	for (idx_t index = 0; index < weights.size(); index++) {
-		if (index % STANDARD_VECTOR_SIZE == 0) {
-			context.InterruptCheck();
-		}
+		interrupt.Step();
 		CheckNonNegativeWeight(weights[index], function_name);
 	}
 }

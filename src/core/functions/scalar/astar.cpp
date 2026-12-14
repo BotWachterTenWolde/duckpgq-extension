@@ -2,6 +2,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckpgq/common.hpp"
 #include "duckpgq/core/utils/compressed_sparse_row.hpp"
+#include "duckpgq/core/utils/interrupt_checker.hpp"
 #include <duckpgq/core/functions/scalar.hpp>
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
 #include <duckpgq/core/utils/memory_reservation.hpp>
@@ -82,10 +83,9 @@ static void ReadHeuristic(ClientContext &context, const LIST_ENTRY &list, int64_
 	}
 	heuristic.memory.Reserve<double>(vertex_count);
 	heuristic.values.reserve(length);
+	InterruptChecker interrupt(context);
 	for (auto value : list.GetChildValues()) {
-		if (heuristic.values.size() % STANDARD_VECTOR_SIZE == 0) {
-			context.InterruptCheck();
-		}
+		interrupt.Step();
 		if (!value.IsValid()) {
 			throw InvalidInputException("astar: every vertex needs both coordinates, found a vertex with a NULL one");
 		}
@@ -102,8 +102,9 @@ static void ReadHeuristic(ClientContext &context, const LIST_ENTRY &list, int64_
 template <class T>
 static void CheckWeightsAndConsistency(ClientContext &context, const CSR &csr, int64_t vertex_count,
                                        const vector<T> &weights, const vector<double> &heuristic) {
+	InterruptChecker interrupt(context);
 	for (int64_t vertex = 0; vertex < vertex_count; vertex++) {
-		context.InterruptCheck();
+		interrupt.Step(NumericCast<idx_t>(csr.v[vertex + 1] - csr.v[vertex]) + 1);
 		for (int64_t index = csr.v[vertex]; index < csr.v[vertex + 1]; index++) {
 			CheckNonNegativeWeight(weights[index], ASTAR_NAME);
 			auto gain = heuristic[vertex] - heuristic[csr.e[index]];
