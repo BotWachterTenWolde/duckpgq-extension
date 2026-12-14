@@ -155,32 +155,17 @@ bool ReferencesOnly(const ParsedExpression &expression, const string &binding) {
 	return result;
 }
 
-string KeyJoinSQL(const vector<Identifier> &edge_keys, const string &edge_alias, const vector<Identifier> &vertex_keys,
-                  const string &vertex_alias) {
-	vector<string> equalities;
-	for (idx_t i = 0; i < edge_keys.size(); i++) {
-		equalities.push_back(DuckPGQSQL::Column(edge_keys[i], edge_alias) + " = " +
-		                     DuckPGQSQL::Column(vertex_keys[i], vertex_alias));
-	}
-	return StringUtil::Join(equalities, " AND ");
-}
-
 //! The edges a quantified edge can traverse, as rowids of the edge and of the vertices it leads from and to, in the
 //! direction of the pattern; an undirected pattern traverses every edge both ways, a self-loop once.
 string PathModeStepsSQL(const PropertyGraphTable &edge_table, const PathElement &edge, const string &edge_filter) {
 	const string source_alias = "__pgq_source";
 	const string destination_alias = "__pgq_destination";
 	const auto &edge_alias = edge.variable_binding;
-	const auto edge_ref = edge_filter.empty() ? DuckPGQSQL::TableRef(edge_table, edge_alias)
-	                                          : "(" + CSRFilteredEdgesSQL(edge_table, edge_alias, edge_filter) +
-	                                                ") AS " + DuckPGQSQL::Identifier(edge_alias);
 	const auto edge_rowid = DuckPGQSQL::Column(string("rowid"), edge_alias);
 	const auto source_rowid = DuckPGQSQL::Column(string("rowid"), source_alias);
 	const auto destination_rowid = DuckPGQSQL::Column(string("rowid"), destination_alias);
-	const auto from = " FROM " + edge_ref + " JOIN " + DuckPGQSQL::TableRef(*edge_table.source_pg_table, source_alias) +
-	                  " ON " + KeyJoinSQL(edge_table.source_fk, edge_alias, edge_table.source_pk, source_alias) +
-	                  " JOIN " + DuckPGQSQL::TableRef(*edge_table.destination_pg_table, destination_alias) + " ON " +
-	                  KeyJoinSQL(edge_table.destination_fk, edge_alias, edge_table.destination_pk, destination_alias);
+	const auto from = " FROM " + EdgeEndpointsJoinSQL(edge_table, CSRFilteredEdgesSQL(edge_table, edge_alias, edge_filter),
+	                                                  edge_alias, source_alias, destination_alias);
 	const auto forward = "SELECT " + edge_rowid + " AS edge, " + source_rowid + " AS from_rowid, " + destination_rowid +
 	                     " AS to_rowid" + from;
 	const auto backward = "SELECT " + edge_rowid + " AS edge, " + destination_rowid + " AS from_rowid, " +

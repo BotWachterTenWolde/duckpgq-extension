@@ -1,5 +1,6 @@
 #include "duckpgq/core/utils/compressed_sparse_row.hpp"
 #include "duckdb/common/string.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckpgq/core/utils/duckpgq_sql.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
@@ -120,6 +121,26 @@ static string CSREdgeTableRefSQL(const PropertyGraphTable &edge_table, const str
 	}
 	return "(" + edge_query + ") AS " +
 	       DuckPGQSQL::Identifier(alias.empty() ? edge_table.table_name.GetIdentifierName() : alias);
+}
+
+//! left_alias.left_keys[i] = right_alias.right_keys[i] for every key column
+static string KeyJoinSQL(const vector<Identifier> &left_keys, const string &left_alias,
+                         const vector<Identifier> &right_keys, const string &right_alias) {
+	vector<string> equalities;
+	for (idx_t i = 0; i < left_keys.size(); i++) {
+		equalities.push_back(DuckPGQSQL::Column(left_keys[i], left_alias) + " = " +
+		                     DuckPGQSQL::Column(right_keys[i], right_alias));
+	}
+	return StringUtil::Join(equalities, " AND ");
+}
+
+string EdgeEndpointsJoinSQL(const PropertyGraphTable &edge_table, const string &edge_query, const string &edge_alias,
+                            const string &source_alias, const string &destination_alias) {
+	return CSREdgeTableRefSQL(edge_table, edge_query, edge_alias) + " INNER JOIN " +
+	       DuckPGQSQL::TableRef(*edge_table.source_pg_table, source_alias) + " ON " +
+	       KeyJoinSQL(edge_table.source_fk, edge_alias, edge_table.source_pk, source_alias) + " INNER JOIN " +
+	       DuckPGQSQL::TableRef(*edge_table.destination_pg_table, destination_alias) + " ON " +
+	       KeyJoinSQL(edge_table.destination_fk, edge_alias, edge_table.destination_pk, destination_alias);
 }
 
 static string CSRCountEdgeTableSQL(const PropertyGraphTable &edge_table, const string &edge_query = "") {
