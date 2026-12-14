@@ -8,6 +8,7 @@
 
 #include <duckpgq/core/functions/scalar.hpp>
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
+#include <duckpgq/core/utils/interrupt_checker.hpp>
 #include <duckpgq/core/utils/memory_reservation.hpp>
 
 namespace duckdb {
@@ -90,6 +91,7 @@ static void ShortestPathFunction(DataChunk &args, ExpressionState &state, Vector
 	}
 	uint64_t total_len = 0;
 
+	InterruptChecker interrupt(state.GetContext());
 	int64_t started_searches = 0;
 	while (started_searches < args.size()) {
 		// empty visit vectors
@@ -125,6 +127,7 @@ static void ShortestPathFunction(DataChunk &args, ExpressionState &state, Vector
 
 		//! make passes while a lane is still active
 		for (int64_t iter = 1; active; iter++) {
+			interrupt.Step(NumericCast<idx_t>(v_size));
 			//! Perform one step of bfs exploration
 			if (!IterativeLength(v_size, v, e, edge_ids, parents_v, parents_e, seen, (iter & 1) ? visit1 : visit2,
 			                     (iter & 1) ? visit2 : visit1)) {
@@ -332,9 +335,10 @@ struct BoundedSearch {
 
 		frontier.clear();
 		frontier.push_back(src);
+		InterruptChecker interrupt(context);
 		bool reached_lower = true;
 		for (int64_t level = 1; level <= lower; level++) {
-			context.InterruptCheck();
+			interrupt.Step(frontier.size());
 			generation++;
 			next.clear();
 			for (idx_t i = 0; i < frontier.size(); i++) {
@@ -380,7 +384,7 @@ struct BoundedSearch {
 			}
 		}
 		for (int64_t extra = 1; extra <= upper - lower; extra++) {
-			context.InterruptCheck();
+			interrupt.Step(frontier.size());
 			next.clear();
 			for (auto u : frontier) {
 				for (auto pos = v[u]; pos < v[u + 1]; pos++) {
@@ -494,8 +498,14 @@ BoundedInput ReadBoundedInput(DataChunk &args, ExpressionState &state, Vector &r
 		throw ConstraintException("Need to initialize CSR before doing shortest path");
 	}
 	int64_t v_size = args.data[1].GetValue(0).GetValue<int64_t>();
-	BoundedInput input {info.context, duckpgq_state, info.csr_id, v_size, reinterpret_cast<int64_t *>(csr->v),
-	                    csr->e,       csr->edge_ids, {}};
+	BoundedInput input {state.GetContext(),
+	                    duckpgq_state,
+	                    info.csr_id,
+	                    v_size,
+	                    reinterpret_cast<int64_t *>(csr->v),
+	                    csr->e,
+	                    csr->edge_ids,
+	                    {}};
 
 	auto src_values = args.data[2].Values<int64_t>();
 	auto dst_values = args.data[3].Values<int64_t>();
@@ -595,9 +605,10 @@ void BoundedLengthLanes(BoundedInput &input, BoundedSearchLocalState &state, idx
 	};
 
 	// Exact-length phase: no pruning, visit holds F_level per lane.
+	InterruptChecker interrupt(input.context);
 	bool reached_lower = true;
 	for (int64_t level = 1; level <= lower; level++) {
-		input.context.InterruptCheck();
+		interrupt.Step(NumericCast<idx_t>(v_size));
 		if (!expand()) {
 			reached_lower = false;
 			break;
@@ -618,7 +629,7 @@ void BoundedLengthLanes(BoundedInput &input, BoundedSearchLocalState &state, idx
 		}
 		// BFS phase from F_lower.
 		for (int64_t extra = 1; extra <= upper - lower && !unresolved.empty(); extra++) {
-			input.context.InterruptCheck();
+			interrupt.Step(NumericCast<idx_t>(v_size));
 			expand();
 			bool change = false;
 			for (int64_t n = 0; n < v_size; n++) {

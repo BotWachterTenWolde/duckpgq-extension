@@ -6,6 +6,7 @@
 #include <duckpgq_extension.hpp>
 
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
+#include <duckpgq/core/utils/interrupt_checker.hpp>
 #include <duckpgq/core/utils/memory_reservation.hpp>
 
 namespace duckdb {
@@ -90,7 +91,9 @@ int16_t TemplatedBatchBellmanFord(CSR *csr, DataChunk &args, int64_t input_size,
 			next.push_back(src);
 		}
 	}
+	InterruptChecker interrupt(context);
 	while (!next.empty()) {
+		interrupt.Step(next.size());
 		std::swap(frontier, next);
 		next.clear();
 		for (auto v : frontier) {
@@ -168,9 +171,9 @@ static void CheapestPathLengthFunction(DataChunk &args, ExpressionState &state, 
 
 	CSR *csr = duckpgq_state->GetCSR(info.csr_id);
 	if (csr->w.empty()) {
-		TemplatedBellmanFord<double>(csr, args, input_size, result, csr->w_double, info.context);
+		TemplatedBellmanFord<double>(csr, args, input_size, result, csr->w_double, state.GetContext());
 	} else {
-		TemplatedBellmanFord<int64_t>(csr, args, input_size, result, csr->w, info.context);
+		TemplatedBellmanFord<int64_t>(csr, args, input_size, result, csr->w, state.GetContext());
 	}
 	duckpgq_state->csr_to_delete.insert(info.csr_id);
 }
