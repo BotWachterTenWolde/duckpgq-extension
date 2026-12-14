@@ -1019,8 +1019,8 @@ PGQMatchFunction::CreatePathFindingFunction(vector<unique_ptr<PathReference>> &p
 					    *edge_subpath);
 					const auto shortest_path_idx = csrs.path_relations.size();
 					path_relation_name = shortest_path_idx == 0
-					                             ? string("shortest_path_cte")
-					                             : "shortest_path_cte" + std::to_string(shortest_path_idx);
+					                         ? string("shortest_path_cte")
+					                         : "shortest_path_cte" + std::to_string(shortest_path_idx);
 					csrs.path_relations[edge_element->variable_binding] = path_relation_name;
 					final_select_node->cte_map.map[Identifier(path_relation_name)] =
 					    GenerateShortestPathCTE(pg_table, edge_subpath, previous_vertex_element, next_vertex_element,
