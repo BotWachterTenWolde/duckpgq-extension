@@ -1,0 +1,3294 @@
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" width="1400" height="710" onload="init(evt)" viewBox="0 0 1400 710" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<!-- Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples. -->
+<!-- NOTES:  -->
+<defs>
+	<linearGradient id="background" y1="0" y2="1" x1="0" x2="0" >
+		<stop stop-color="#eeeeee" offset="5%" />
+		<stop stop-color="#eeeeb0" offset="95%" />
+	</linearGradient>
+</defs>
+<style type="text/css">
+	text { font-family:Verdana; font-size:12px; fill:rgb(0,0,0); }
+	#search, #ignorecase { opacity:0.1; cursor:pointer; }
+	#search:hover, #search.show, #ignorecase:hover, #ignorecase.show { opacity:1; }
+	#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+	#title { text-anchor:middle; font-size:17px}
+	#unzoom { cursor:pointer; }
+	#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+	.hide { display:none; }
+	.parent { opacity:0.5; }
+</style>
+<script type="text/ecmascript">
+<![CDATA[
+	"use strict";
+	var details, searchbtn, unzoombtn, matchedtxt, svg, searching, currentSearchTerm, ignorecase, ignorecaseBtn;
+	function init(evt) {
+		details = document.getElementById("details").firstChild;
+		searchbtn = document.getElementById("search");
+		ignorecaseBtn = document.getElementById("ignorecase");
+		unzoombtn = document.getElementById("unzoom");
+		matchedtxt = document.getElementById("matched");
+		svg = document.getElementsByTagName("svg")[0];
+		searching = 0;
+		currentSearchTerm = null;
+
+		// use GET parameters to restore a flamegraphs state.
+		var params = get_params();
+		if (params.x && params.y)
+			zoom(find_group(document.querySelector('[x="' + params.x + '"][y="' + params.y + '"]')));
+                if (params.s) search(params.s);
+	}
+
+	// event listeners
+	window.addEventListener("click", function(e) {
+		var target = find_group(e.target);
+		if (target) {
+			if (target.nodeName == "a") {
+				if (e.ctrlKey === false) return;
+				e.preventDefault();
+			}
+			if (target.classList.contains("parent")) unzoom(true);
+			zoom(target);
+			if (!document.querySelector('.parent')) {
+				// we have basically done a clearzoom so clear the url
+				var params = get_params();
+				if (params.x) delete params.x;
+				if (params.y) delete params.y;
+				history.replaceState(null, null, parse_params(params));
+				unzoombtn.classList.add("hide");
+				return;
+			}
+
+			// set parameters for zoom state
+			var el = target.querySelector("rect");
+			if (el && el.attributes && el.attributes.y && el.attributes._orig_x) {
+				var params = get_params()
+				params.x = el.attributes._orig_x.value;
+				params.y = el.attributes.y.value;
+				history.replaceState(null, null, parse_params(params));
+			}
+		}
+		else if (e.target.id == "unzoom") clearzoom();
+		else if (e.target.id == "search") search_prompt();
+		else if (e.target.id == "ignorecase") toggle_ignorecase();
+	}, false)
+
+	// mouse-over for info
+	// show
+	window.addEventListener("mouseover", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = "Function: " + g_to_text(target);
+	}, false)
+
+	// clear
+	window.addEventListener("mouseout", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = ' ';
+	}, false)
+
+	// ctrl-F for search
+	// ctrl-I to toggle case-sensitive search
+	window.addEventListener("keydown",function (e) {
+		if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+			e.preventDefault();
+			search_prompt();
+		}
+		else if (e.ctrlKey && e.keyCode === 73) {
+			e.preventDefault();
+			toggle_ignorecase();
+		}
+	}, false)
+
+	// functions
+	function get_params() {
+		var params = {};
+		var paramsarr = window.location.search.substr(1).split('&');
+		for (var i = 0; i < paramsarr.length; ++i) {
+			var tmp = paramsarr[i].split("=");
+			if (!tmp[0] || !tmp[1]) continue;
+			params[tmp[0]]  = decodeURIComponent(tmp[1]);
+		}
+		return params;
+	}
+	function parse_params(params) {
+		var uri = "?";
+		for (var key in params) {
+			uri += key + '=' + encodeURIComponent(params[key]) + '&';
+		}
+		if (uri.slice(-1) == "&")
+			uri = uri.substring(0, uri.length - 1);
+		if (uri == '?')
+			uri = window.location.href.split('?')[0];
+		return uri;
+	}
+	function find_child(node, selector) {
+		var children = node.querySelectorAll(selector);
+		if (children.length) return children[0];
+	}
+	function find_group(node) {
+		var parent = node.parentElement;
+		if (!parent) return;
+		if (parent.id == "frames") return node;
+		return find_group(parent);
+	}
+	function orig_save(e, attr, val) {
+		if (e.attributes["_orig_" + attr] != undefined) return;
+		if (e.attributes[attr] == undefined) return;
+		if (val == undefined) val = e.attributes[attr].value;
+		e.setAttribute("_orig_" + attr, val);
+	}
+	function orig_load(e, attr) {
+		if (e.attributes["_orig_"+attr] == undefined) return;
+		e.attributes[attr].value = e.attributes["_orig_" + attr].value;
+		e.removeAttribute("_orig_"+attr);
+	}
+	function g_to_text(e) {
+		var text = find_child(e, "title").firstChild.nodeValue;
+		return (text)
+	}
+	function g_to_func(e) {
+		var func = g_to_text(e);
+		// if there's any manipulation we want to do to the function
+		// name before it's searched, do it here before returning.
+		return (func);
+	}
+	function update_text(e) {
+		var r = find_child(e, "rect");
+		var t = find_child(e, "text");
+		var w = parseFloat(r.attributes.width.value) -3;
+		var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+		t.attributes.x.value = parseFloat(r.attributes.x.value) + 3;
+
+		// Smaller than this size won't fit anything
+		if (w < 2 * 12 * 0.59) {
+			t.textContent = "";
+			return;
+		}
+
+		t.textContent = txt;
+		var sl = t.getSubStringLength(0, txt.length);
+		// check if only whitespace or if we can fit the entire string into width w
+		if (/^ *$/.test(txt) || sl < w)
+			return;
+
+		// this isn't perfect, but gives a good starting point
+		// and avoids calling getSubStringLength too often
+		var start = Math.floor((w/sl) * txt.length);
+		for (var x = start; x > 0; x = x-2) {
+			if (t.getSubStringLength(0, x + 2) <= w) {
+				t.textContent = txt.substring(0, x) + "..";
+				return;
+			}
+		}
+		t.textContent = "";
+	}
+
+	// zoom
+	function zoom_reset(e) {
+		if (e.attributes != undefined) {
+			orig_load(e, "x");
+			orig_load(e, "width");
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_reset(c[i]);
+		}
+	}
+	function zoom_child(e, x, ratio) {
+		if (e.attributes != undefined) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = (parseFloat(e.attributes.x.value) - x - 10) * ratio + 10;
+				if (e.tagName == "text")
+					e.attributes.x.value = find_child(e.parentNode, "rect[x]").attributes.x.value + 3;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseFloat(e.attributes.width.value) * ratio;
+			}
+		}
+
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_child(c[i], x - 10, ratio);
+		}
+	}
+	function zoom_parent(e) {
+		if (e.attributes) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = 10;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseInt(svg.width.baseVal.value) - (10 * 2);
+			}
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_parent(c[i]);
+		}
+	}
+	function zoom(node) {
+		var attr = find_child(node, "rect").attributes;
+		var width = parseFloat(attr.width.value);
+		var xmin = parseFloat(attr.x.value);
+		var xmax = parseFloat(xmin + width);
+		var ymin = parseFloat(attr.y.value);
+		var ratio = (svg.width.baseVal.value - 2 * 10) / width;
+
+		// XXX: Workaround for JavaScript float issues (fix me)
+		var fudge = 0.0001;
+
+		unzoombtn.classList.remove("hide");
+
+		var el = document.getElementById("frames").children;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var a = find_child(e, "rect").attributes;
+			var ex = parseFloat(a.x.value);
+			var ew = parseFloat(a.width.value);
+			var upstack;
+			// Is it an ancestor
+			if (0 == 0) {
+				upstack = parseFloat(a.y.value) > ymin;
+			} else {
+				upstack = parseFloat(a.y.value) < ymin;
+			}
+			if (upstack) {
+				// Direct ancestor
+				if (ex <= xmin && (ex+ew+fudge) >= xmax) {
+					e.classList.add("parent");
+					zoom_parent(e);
+					update_text(e);
+				}
+				// not in current path
+				else
+					e.classList.add("hide");
+			}
+			// Children maybe
+			else {
+				// no common path
+				if (ex < xmin || ex + fudge >= xmax) {
+					e.classList.add("hide");
+				}
+				else {
+					zoom_child(e, xmin, ratio);
+					update_text(e);
+				}
+			}
+		}
+		search();
+	}
+	function unzoom(dont_update_text) {
+		unzoombtn.classList.add("hide");
+		var el = document.getElementById("frames").children;
+		for(var i = 0; i < el.length; i++) {
+			el[i].classList.remove("parent");
+			el[i].classList.remove("hide");
+			zoom_reset(el[i]);
+			if(!dont_update_text) update_text(el[i]);
+		}
+		search();
+	}
+	function clearzoom() {
+		unzoom();
+
+		// remove zoom state
+		var params = get_params();
+		if (params.x) delete params.x;
+		if (params.y) delete params.y;
+		history.replaceState(null, null, parse_params(params));
+	}
+
+	// search
+	function toggle_ignorecase() {
+		ignorecase = !ignorecase;
+		if (ignorecase) {
+			ignorecaseBtn.classList.add("show");
+		} else {
+			ignorecaseBtn.classList.remove("show");
+		}
+		reset_search();
+		search();
+	}
+	function reset_search() {
+		var el = document.querySelectorAll("#frames rect");
+		for (var i = 0; i < el.length; i++) {
+			orig_load(el[i], "fill")
+		}
+		var params = get_params();
+		delete params.s;
+		history.replaceState(null, null, parse_params(params));
+	}
+	function search_prompt() {
+		if (!searching) {
+			var term = prompt("Enter a search term (regexp " +
+			    "allowed, eg: ^ext4_)"
+			    + (ignorecase ? ", ignoring case" : "")
+			    + "\nPress Ctrl-i to toggle case sensitivity", "");
+			if (term != null) search(term);
+		} else {
+			reset_search();
+			searching = 0;
+			currentSearchTerm = null;
+			searchbtn.classList.remove("show");
+			searchbtn.firstChild.nodeValue = "Search"
+			matchedtxt.classList.add("hide");
+			matchedtxt.firstChild.nodeValue = ""
+		}
+	}
+	function search(term) {
+		if (term) currentSearchTerm = term;
+		if (currentSearchTerm === null) return;
+
+		var re = new RegExp(currentSearchTerm, ignorecase ? 'i' : '');
+		var el = document.getElementById("frames").children;
+		var matches = new Object();
+		var maxwidth = 0;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var func = g_to_func(e);
+			var rect = find_child(e, "rect");
+			if (func == null || rect == null)
+				continue;
+
+			// Save max width. Only works as we have a root frame
+			var w = parseFloat(rect.attributes.width.value);
+			if (w > maxwidth)
+				maxwidth = w;
+
+			if (func.match(re)) {
+				// highlight
+				var x = parseFloat(rect.attributes.x.value);
+				orig_save(rect, "fill");
+				rect.attributes.fill.value = "rgb(230,0,230)";
+
+				// remember matches
+				if (matches[x] == undefined) {
+					matches[x] = w;
+				} else {
+					if (w > matches[x]) {
+						// overwrite with parent
+						matches[x] = w;
+					}
+				}
+				searching = 1;
+			}
+		}
+		if (!searching)
+			return;
+		var params = get_params();
+		params.s = currentSearchTerm;
+		history.replaceState(null, null, parse_params(params));
+
+		searchbtn.classList.add("show");
+		searchbtn.firstChild.nodeValue = "Reset Search";
+
+		// calculate percent matched, excluding vertical overlap
+		var count = 0;
+		var lastx = -1;
+		var lastw = 0;
+		var keys = Array();
+		for (k in matches) {
+			if (matches.hasOwnProperty(k))
+				keys.push(k);
+		}
+		// sort the matched frames by their x location
+		// ascending, then width descending
+		keys.sort(function(a, b){
+			return a - b;
+		});
+		// Step through frames saving only the biggest bottom-up frames
+		// thanks to the sort order. This relies on the tree property
+		// where children are always smaller than their parents.
+		var fudge = 0.0001;	// JavaScript floating point
+		for (var k in keys) {
+			var x = parseFloat(keys[k]);
+			var w = matches[keys[k]];
+			if (x >= lastx + lastw - fudge) {
+				count += w;
+				lastx = x;
+				lastw = w;
+			}
+		}
+		// display matched percent
+		matchedtxt.classList.remove("hide");
+		var pct = 100 * count / maxwidth;
+		if (pct != 100) pct = pct.toFixed(1)
+		matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+	}
+]]>
+</script>
+<rect x="0.0" y="0" width="1400.0" height="710.0" fill="url(#background)"  />
+<text id="title" x="700.00" y="24" >graph_coloring, 10M vertices, 100M edges, 8 threads</text>
+<text id="details" x="10.00" y="693" > </text>
+<text id="unzoom" x="10.00" y="24" class="hide">Reset Zoom</text>
+<text id="search" x="1290.00" y="24" >Search</text>
+<text id="ignorecase" x="1374.00" y="24" >ic</text>
+<text id="matched" x="1290.00" y="693" > </text>
+<g id="frames">
+<g >
+<title>all (434,450,765,994 cycles, 100%)</title><rect x="10.0" y="661" width="1380.0" height="15.0" fill="rgb(213,39,9)" rx="2" ry="2" />
+<text  x="13.00" y="671.5" ></text>
+</g>
+<g >
+<title>duckdb_fastpforlib::internal::__fastunpack24 (205,922,744 cycles, 0.05%)</title><rect x="1203.7" y="357" width="0.6" height="15.0" fill="rgb(243,177,42)" rx="2" ry="2" />
+<text  x="1206.66" y="367.5" ></text>
+</g>
+<g >
+<title>[unknown] (295,725,597 cycles, 0.07%)</title><rect x="1210.8" y="597" width="0.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1213.80" y="607.5" ></text>
+</g>
+<g >
+<title>void duckdb::Store&lt;unsigned long&gt; (279,043,734 cycles, 0.06%)</title><rect x="1244.2" y="149" width="0.9" height="15.0" fill="rgb(253,222,53)" rx="2" ry="2" />
+<text  x="1247.23" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::FindOrCreateGroupsInternal (5,498,207,846 cycles, 1.27%)</title><rect x="1215.5" y="133" width="17.4" height="15.0" fill="rgb(247,196,47)" rx="2" ry="2" />
+<text  x="1218.48" y="143.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalCTE::Sink (51,166,526,983 cycles, 11.78%)</title><rect x="23.7" y="485" width="162.5" height="15.0" fill="rgb(210,25,6)" rx="2" ry="2" />
+<text  x="26.65" y="495.5" >duckdb::PhysicalCTE:..</text>
+</g>
+<g >
+<title>void duckdb::AggregateFunction::StateCombine&lt;duckdb::(anonymous namespace)::FirstState&lt;long&gt;, duckdb::(anonymous namespace)::FirstFunction&lt;false, true&gt; &gt; (101,778,716 cycles, 0.02%)</title><rect x="1359.7" y="197" width="0.3" height="15.0" fill="rgb(221,76,18)" rx="2" ry="2" />
+<text  x="1362.68" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::FlushAppendState (133,153,089 cycles, 0.03%)</title><rect x="188.1" y="421" width="0.4" height="15.0" fill="rgb(217,59,14)" rx="2" ry="2" />
+<text  x="191.08" y="431.5" ></text>
+</g>
+<g >
+<title>void duckdb::AggregateFunction::StateCombine&lt;long, duckdb::(anonymous namespace)::CountStarFunction&gt; (159,572,658 cycles, 0.04%)</title><rect x="1386.3" y="629" width="0.5" height="15.0" fill="rgb(221,75,18)" rx="2" ry="2" />
+<text  x="1389.27" y="639.5" ></text>
+</g>
+<g >
+<title>duckdb::RowOperations::CombineStates (692,207,670 cycles, 0.16%)</title><rect x="1359.1" y="213" width="2.2" height="15.0" fill="rgb(205,0,0)" rx="2" ry="2" />
+<text  x="1362.06" y="223.5" ></text>
+</g>
+<g >
+<title>pac_alloc_real (99,683,076 cycles, 0.02%)</title><rect x="248.0" y="133" width="0.3" height="15.0" fill="rgb(254,229,54)" rx="2" ry="2" />
+<text  x="250.99" y="143.5" ></text>
+</g>
+<g >
+<title>duckdb::CachingPhysicalOperator::Execute (13,395,911,521 cycles, 3.08%)</title><rect x="1255.1" y="261" width="42.5" height="15.0" fill="rgb(250,208,49)" rx="2" ry="2" />
+<text  x="1258.05" y="271.5" >duck..</text>
+</g>
+<g >
+<title>duckdb::PhysicalTableScan::GetDataInternal (470,236,151 cycles, 0.11%)</title><rect x="1371.9" y="277" width="1.5" height="15.0" fill="rgb(225,92,22)" rx="2" ry="2" />
+<text  x="1374.94" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Unpin (241,382,130 cycles, 0.06%)</title><rect x="874.7" y="405" width="0.8" height="15.0" fill="rgb(224,91,21)" rx="2" ry="2" />
+<text  x="877.71" y="415.5" ></text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildPartitionSel&lt;true&gt; (581,683,313 cycles, 0.13%)</title><rect x="291.6" y="405" width="1.8" height="15.0" fill="rgb(232,127,30)" rx="2" ry="2" />
+<text  x="294.56" y="415.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;long&gt; (341,976,076 cycles, 0.08%)</title><rect x="1353.9" y="149" width="1.1" height="15.0" fill="rgb(214,45,10)" rx="2" ry="2" />
+<text  x="1356.95" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::RowMatcher::Match (3,991,147,393 cycles, 0.92%)</title><rect x="1081.1" y="405" width="12.7" height="15.0" fill="rgb(229,112,26)" rx="2" ry="2" />
+<text  x="1084.08" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalHashJoin::Sink (255,373,544 cycles, 0.06%)</title><rect x="1254.2" y="277" width="0.8" height="15.0" fill="rgb(241,167,40)" rx="2" ry="2" />
+<text  x="1257.19" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::AddPointerToCompare (11,217,332,264 cycles, 2.58%)</title><rect x="448.6" y="405" width="35.6" height="15.0" fill="rgb(227,101,24)" rx="2" ry="2" />
+<text  x="451.57" y="415.5" >duc..</text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;long&gt; (2,717,272,114 cycles, 0.63%)</title><rect x="1059.5" y="357" width="8.6" height="15.0" fill="rgb(214,45,10)" rx="2" ry="2" />
+<text  x="1062.50" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::GraphColoringFunction (18,494,741,597 cycles, 4.26%)</title><rect x="805.4" y="373" width="58.8" height="15.0" fill="rgb(216,54,13)" rx="2" ry="2" />
+<text  x="808.43" y="383.5" >duckdb..</text>
+</g>
+<g >
+<title>duckdb::VectorBuffer::CreateStandardVector (148,100,556 cycles, 0.03%)</title><rect x="160.0" y="181" width="0.4" height="15.0" fill="rgb(235,142,33)" rx="2" ry="2" />
+<text  x="162.97" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb_shell::ShellState::ExecuteSQL (50,873,555,799 cycles, 11.71%)</title><rect x="1212.2" y="485" width="161.6" height="15.0" fill="rgb(236,144,34)" rx="2" ry="2" />
+<text  x="1215.24" y="495.5" >duckdb_shell::ShellS..</text>
+</g>
+<g >
+<title>duckdb::VectorCacheEntry::ResetFromCache (101,108,071 cycles, 0.02%)</title><rect x="1169.4" y="389" width="0.3" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="1172.42" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixPartitionedHashTable::Combine (110,928,745 cycles, 0.03%)</title><rect x="1205.1" y="469" width="0.4" height="15.0" fill="rgb(249,202,48)" rx="2" ry="2" />
+<text  x="1208.11" y="479.5" ></text>
+</g>
+<g >
+<title>void duckdb::AggregateFunction::NullaryScatterUpdate&lt;long, duckdb::(anonymous namespace)::CountStarFunction&gt; (213,934,621 cycles, 0.05%)</title><rect x="280.3" y="405" width="0.7" height="15.0" fill="rgb(227,101,24)" rx="2" ry="2" />
+<text  x="283.27" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandles (611,236,373 cycles, 0.14%)</title><rect x="1172.3" y="389" width="2.0" height="15.0" fill="rgb(254,227,54)" rx="2" ry="2" />
+<text  x="1175.31" y="399.5" ></text>
+</g>
+<g >
+<title>[unknown] (623,577,206 cycles, 0.14%)</title><rect x="1375.3" y="597" width="2.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1378.29" y="607.5" ></text>
+</g>
+<g >
+<title>duckdb::BufferHandle::~BufferHandle (523,932,814 cycles, 0.12%)</title><rect x="1172.6" y="357" width="1.7" height="15.0" fill="rgb(214,45,10)" rx="2" ry="2" />
+<text  x="1175.59" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Combine (711,268,390 cycles, 0.16%)</title><rect x="1375.1" y="629" width="2.3" height="15.0" fill="rgb(242,174,41)" rx="2" ry="2" />
+<text  x="1378.12" y="639.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::GetAllocatedSizeInBytes (669,387,733 cycles, 0.15%)</title><rect x="162.4" y="341" width="2.1" height="15.0" fill="rgb(231,122,29)" rx="2" ry="2" />
+<text  x="165.39" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb_shell::ShellState::ProcessFile (50,888,250,527 cycles, 11.71%)</title><rect x="1212.2" y="533" width="161.7" height="15.0" fill="rgb(228,109,26)" rx="2" ry="2" />
+<text  x="1215.24" y="543.5" >duckdb_shell::ShellS..</text>
+</g>
+<g >
+<title>duckdb::Executor::ExecuteTask (50,830,862,038 cycles, 11.70%)</title><rect x="1212.2" y="357" width="161.5" height="15.0" fill="rgb(207,13,3)" rx="2" ry="2" />
+<text  x="1215.24" y="367.5" >duckdb::Executor::Ex..</text>
+</g>
+<g >
+<title>[libstdc++.so.6.0.33] (376,382,032,237 cycles, 86.63%)</title><rect x="10.3" y="597" width="1195.5" height="15.0" fill="rgb(216,51,12)" rx="2" ry="2" />
+<text  x="13.25" y="607.5" >[libstdc++.so.6.0.33]</text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Resize (233,875,068 cycles, 0.05%)</title><rect x="1160.4" y="389" width="0.7" height="15.0" fill="rgb(227,102,24)" rx="2" ry="2" />
+<text  x="1163.37" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandles (147,607,466 cycles, 0.03%)</title><rect x="1229.4" y="53" width="0.5" height="15.0" fill="rgb(254,227,54)" rx="2" ry="2" />
+<text  x="1232.42" y="63.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardVectorBuffer::~StandardVectorBuffer (163,097,116 cycles, 0.04%)</title><rect x="575.6" y="389" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="578.64" y="399.5" ></text>
+</g>
+<g >
+<title>[unknown] (2,550,130,937 cycles, 0.59%)</title><rect x="793.6" y="357" width="8.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="796.58" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::Vector::Flatten (301,265,727 cycles, 0.07%)</title><rect x="177.3" y="309" width="1.0" height="15.0" fill="rgb(214,44,10)" rx="2" ry="2" />
+<text  x="180.31" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::RowOperations::CombineStates (5,265,878,158 cycles, 1.21%)</title><rect x="1098.8" y="421" width="16.7" height="15.0" fill="rgb(205,0,0)" rx="2" ry="2" />
+<text  x="1101.78" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::ExecutorTask::Execute (50,812,850,801 cycles, 11.70%)</title><rect x="1212.2" y="341" width="161.4" height="15.0" fill="rgb(207,13,3)" rx="2" ry="2" />
+<text  x="1215.24" y="351.5" >duckdb::ExecutorTask..</text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;long&gt; (1,107,711,472 cycles, 0.25%)</title><rect x="219.1" y="373" width="3.5" height="15.0" fill="rgb(214,45,10)" rx="2" ry="2" />
+<text  x="222.06" y="383.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;unsigned long&gt; (1,945,566,219 cycles, 0.45%)</title><rect x="1115.7" y="405" width="6.2" height="15.0" fill="rgb(240,164,39)" rx="2" ry="2" />
+<text  x="1118.67" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::FileBuffer::ReallocBuffer (131,978,784 cycles, 0.03%)</title><rect x="247.9" y="245" width="0.5" height="15.0" fill="rgb(234,134,32)" rx="2" ry="2" />
+<text  x="250.94" y="255.5" ></text>
+</g>
+<g >
+<title>void duckdb::AggregateFunction::StateInitialize&lt;duckdb::(anonymous namespace)::FirstState&lt;long&gt;, duckdb::(anonymous namespace)::FirstFunction&lt;false, true&gt;,  (569,015,410 cycles, 0.13%)</title><rect x="1096.6" y="389" width="1.8" height="15.0" fill="rgb(235,138,33)" rx="2" ry="2" />
+<text  x="1099.59" y="399.5" ></text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildPartitionSel&lt;true&gt; (4,146,158,725 cycles, 0.95%)</title><rect x="140.2" y="309" width="13.2" height="15.0" fill="rgb(232,127,30)" rx="2" ry="2" />
+<text  x="143.24" y="319.5" ></text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildPartitionSel&lt;true&gt; (1,100,778,702 cycles, 0.25%)</title><rect x="179.8" y="309" width="3.5" height="15.0" fill="rgb(232,127,30)" rx="2" ry="2" />
+<text  x="182.84" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Build (204,854,239 cycles, 0.05%)</title><rect x="290.9" y="389" width="0.7" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="293.91" y="399.5" ></text>
+</g>
+<g >
+<title>void duckdb::AggregateFunction::StateInitialize&lt;duckdb::(anonymous namespace)::FirstState&lt;long&gt;, duckdb::(anonymous namespace)::FirstFunction&lt;false, true&gt;,  (729,885,147 cycles, 0.17%)</title><rect x="155.6" y="309" width="2.3" height="15.0" fill="rgb(235,138,33)" rx="2" ry="2" />
+<text  x="158.57" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Build (1,086,301,809 cycles, 0.25%)</title><rect x="1246.9" y="181" width="3.5" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="1249.93" y="191.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;unsigned long&gt; (256,686,259 cycles, 0.06%)</title><rect x="1361.3" y="197" width="0.8" height="15.0" fill="rgb(240,164,39)" rx="2" ry="2" />
+<text  x="1364.26" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixHTLocalSourceState::Scan (11,158,001,488 cycles, 2.57%)</title><rect x="1161.5" y="453" width="35.4" height="15.0" fill="rgb(253,223,53)" rx="2" ry="2" />
+<text  x="1164.49" y="463.5" >duc..</text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;unsigned int&gt; (117,082,419 cycles, 0.03%)</title><rect x="1355.0" y="149" width="0.4" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="1358.03" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (300,675,772 cycles, 0.07%)</title><rect x="1255.5" y="229" width="0.9" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="1258.48" y="239.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;long&gt; (152,538,038 cycles, 0.04%)</title><rect x="1242.6" y="165" width="0.5" height="15.0" fill="rgb(214,45,10)" rx="2" ry="2" />
+<text  x="1245.63" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::ExecutorTask::Execute (376,320,553,519 cycles, 86.62%)</title><rect x="10.4" y="549" width="1195.3" height="15.0" fill="rgb(207,13,3)" rx="2" ry="2" />
+<text  x="13.39" y="559.5" >duckdb::ExecutorTask::Execute</text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::GetSizeInBytes (683,951,186 cycles, 0.16%)</title><rect x="162.3" y="357" width="2.2" height="15.0" fill="rgb(220,73,17)" rx="2" ry="2" />
+<text  x="165.34" y="367.5" ></text>
+</g>
+<g >
+<title>[libc.so.6] (233,875,068 cycles, 0.05%)</title><rect x="1160.4" y="373" width="0.7" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="1163.37" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb (434,450,765,994 cycles, 100.00%)</title><rect x="10.0" y="645" width="1380.0" height="15.0" fill="rgb(251,215,51)" rx="2" ry="2" />
+<text  x="13.00" y="655.5" >duckdb</text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Build (1,893,661,353 cycles, 0.44%)</title><rect x="1224.4" y="85" width="6.0" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="1227.35" y="95.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (937,637,407 cycles, 0.22%)</title><rect x="1368.9" y="181" width="3.0" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1371.92" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (136,308,999 cycles, 0.03%)</title><rect x="294.3" y="453" width="0.4" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="297.31" y="463.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Build (7,652,267,814 cycles, 1.76%)</title><rect x="239.3" y="389" width="24.3" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="242.28" y="399.5" >d..</text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::Unpin (159,846,167 cycles, 0.04%)</title><rect x="875.0" y="341" width="0.5" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="877.97" y="351.5" ></text>
+</g>
+<g >
+<title>pac_alloc_impl (99,683,076 cycles, 0.02%)</title><rect x="248.0" y="149" width="0.3" height="15.0" fill="rgb(214,43,10)" rx="2" ry="2" />
+<text  x="250.99" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::QueryResult::CompleteInternal (50,858,101,220 cycles, 11.71%)</title><rect x="1212.2" y="389" width="161.6" height="15.0" fill="rgb(241,166,39)" rx="2" ry="2" />
+<text  x="1215.24" y="399.5" >duckdb::QueryResult:..</text>
+</g>
+<g >
+<title>[libc.so.6] (295,734,713 cycles, 0.07%)</title><rect x="22.0" y="517" width="0.9" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="24.95" y="527.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (8,718,840,064 cycles, 2.01%)</title><rect x="1297.9" y="213" width="27.7" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="1300.86" y="223.5" >d..</text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildPartitionSel&lt;true&gt; (591,242,042 cycles, 0.14%)</title><rect x="1079.2" y="389" width="1.9" height="15.0" fill="rgb(232,127,30)" rx="2" ry="2" />
+<text  x="1082.20" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::HashJoinFinalizeTask::ExecuteTask (3,640,079,911 cycles, 0.84%)</title><rect x="10.4" y="533" width="11.6" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="13.39" y="543.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;unsigned long&gt; (937,198,585 cycles, 0.22%)</title><rect x="283.6" y="373" width="2.9" height="15.0" fill="rgb(240,164,39)" rx="2" ry="2" />
+<text  x="286.55" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineBroadcastExchange::Push (7,294,971,365 cycles, 1.68%)</title><rect x="1214.1" y="261" width="23.2" height="15.0" fill="rgb(207,13,3)" rx="2" ry="2" />
+<text  x="1217.09" y="271.5" >d..</text>
+</g>
+<g >
+<title>duckdb::RowOperations::FinalizeStates (2,247,495,672 cycles, 0.52%)</title><rect x="1161.9" y="437" width="7.2" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="1164.94" y="447.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;long&gt; (297,024,116 cycles, 0.07%)</title><rect x="1220.1" y="69" width="1.0" height="15.0" fill="rgb(214,45,10)" rx="2" ry="2" />
+<text  x="1223.13" y="79.5" ></text>
+</g>
+<g >
+<title>duckdb_je_ecache_alloc (228,023,812 cycles, 0.05%)</title><rect x="1041.2" y="101" width="0.7" height="15.0" fill="rgb(212,35,8)" rx="2" ry="2" />
+<text  x="1044.19" y="111.5" ></text>
+</g>
+<g >
+<title>std::_Sp_counted_base&lt; (192,359,293 cycles, 0.04%)</title><rect x="609.6" y="437" width="0.6" height="15.0" fill="rgb(211,31,7)" rx="2" ry="2" />
+<text  x="612.56" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::Hash (288,828,359 cycles, 0.07%)</title><rect x="294.9" y="453" width="0.9" height="15.0" fill="rgb(254,225,53)" rx="2" ry="2" />
+<text  x="297.90" y="463.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::Probe (83,236,771,789 cycles, 19.16%)</title><rect x="311.8" y="437" width="264.4" height="15.0" fill="rgb(254,228,54)" rx="2" ry="2" />
+<text  x="314.76" y="447.5" >duckdb::JoinHashTable::Probe</text>
+</g>
+<g >
+<title>duckdb::PhysicalCTE::Sink (7,294,971,365 cycles, 1.68%)</title><rect x="1214.1" y="277" width="23.2" height="15.0" fill="rgb(210,25,6)" rx="2" ry="2" />
+<text  x="1217.09" y="287.5" >d..</text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::UpdateAggregates (1,148,365,412 cycles, 0.26%)</title><rect x="158.3" y="341" width="3.7" height="15.0" fill="rgb(248,198,47)" rx="2" ry="2" />
+<text  x="161.32" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::Unpin (107,957,746 cycles, 0.02%)</title><rect x="183.9" y="213" width="0.3" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="186.87" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::Execute (372,296,964,210 cycles, 85.69%)</title><rect x="22.9" y="517" width="1182.6" height="15.0" fill="rgb(251,212,50)" rx="2" ry="2" />
+<text  x="25.89" y="527.5" >duckdb::PipelineExecutor::Execute</text>
+</g>
+<g >
+<title>duckdb::ComputeCSRVertexValues (18,458,661,198 cycles, 4.25%)</title><rect x="805.5" y="357" width="58.7" height="15.0" fill="rgb(216,52,12)" rx="2" ry="2" />
+<text  x="808.54" y="367.5" >duckdb..</text>
+</g>
+<g >
+<title>void duckdb::BitpackingScanPartial&lt;unsigned long, long, unsigned long&gt; (190,714,925 cycles, 0.04%)</title><rect x="1372.7" y="165" width="0.6" height="15.0" fill="rgb(229,111,26)" rx="2" ry="2" />
+<text  x="1375.69" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb_shell::ShellState::RunOneSqlLine (50,873,555,799 cycles, 11.71%)</title><rect x="1212.2" y="501" width="161.6" height="15.0" fill="rgb(241,169,40)" rx="2" ry="2" />
+<text  x="1215.24" y="511.5" >duckdb_shell::ShellS..</text>
+</g>
+<g >
+<title>duckdb_je_large_palloc (379,490,153 cycles, 0.09%)</title><rect x="1040.8" y="181" width="1.2" height="15.0" fill="rgb(243,175,41)" rx="2" ry="2" />
+<text  x="1043.77" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::InitializeValidityMask (468,097,494 cycles, 0.11%)</title><rect x="1378.1" y="629" width="1.5" height="15.0" fill="rgb(249,206,49)" rx="2" ry="2" />
+<text  x="1381.14" y="639.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::Unpin (241,382,130 cycles, 0.06%)</title><rect x="874.7" y="421" width="0.8" height="15.0" fill="rgb(206,5,1)" rx="2" ry="2" />
+<text  x="877.71" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixPartitionedTupleData::ComputePartitionIndices (160,453,461 cycles, 0.04%)</title><rect x="1252.8" y="197" width="0.5" height="15.0" fill="rgb(233,130,31)" rx="2" ry="2" />
+<text  x="1255.78" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::BufferHandle::Destroy (718,498,330 cycles, 0.17%)</title><rect x="1127.9" y="325" width="2.3" height="15.0" fill="rgb(246,192,46)" rx="2" ry="2" />
+<text  x="1130.95" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorCacheEntry::ResetFromCache (126,189,809 cycles, 0.03%)</title><rect x="302.1" y="389" width="0.4" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="305.14" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::MaybeRepartition (133,014,128 cycles, 0.03%)</title><rect x="184.3" y="357" width="0.4" height="15.0" fill="rgb(209,22,5)" rx="2" ry="2" />
+<text  x="187.31" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::PushExternal (51,003,283,083 cycles, 11.74%)</title><rect x="24.1" y="437" width="162.0" height="15.0" fill="rgb(240,162,38)" rx="2" ry="2" />
+<text  x="27.07" y="447.5" >duckdb::PipelineExec..</text>
+</g>
+<g >
+<title>duckdb::TaskScheduler::ProcessTask (376,320,553,519 cycles, 86.62%)</title><rect x="10.4" y="565" width="1195.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="13.39" y="575.5" >duckdb::TaskScheduler::ProcessTask</text>
+</g>
+<g >
+<title>duckdb::ClientContext::ExecuteTaskInternal (50,830,862,038 cycles, 11.70%)</title><rect x="1212.2" y="373" width="161.5" height="15.0" fill="rgb(216,51,12)" rx="2" ry="2" />
+<text  x="1215.24" y="383.5" >duckdb::ClientContex..</text>
+</g>
+<g >
+<title>duckdb::RadixPartitionedHashTable::GetData (104,256,198,518 cycles, 24.00%)</title><rect x="865.8" y="469" width="331.1" height="15.0" fill="rgb(225,92,22)" rx="2" ry="2" />
+<text  x="868.77" y="479.5" >duckdb::RadixPartitionedHashTable::GetData</text>
+</g>
+<g >
+<title>duckdb::VectorOperations::AddInPlace (304,222,366 cycles, 0.07%)</title><rect x="1159.4" y="421" width="1.0" height="15.0" fill="rgb(228,107,25)" rx="2" ry="2" />
+<text  x="1162.40" y="431.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;long&gt; (122,883,075 cycles, 0.03%)</title><rect x="1374.7" y="597" width="0.4" height="15.0" fill="rgb(209,20,4)" rx="2" ry="2" />
+<text  x="1377.68" y="607.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (136,308,999 cycles, 0.03%)</title><rect x="294.3" y="469" width="0.4" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="297.31" y="479.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixHTLocalSourceState::Scan (1,355,631,367 cycles, 0.31%)</title><rect x="1367.6" y="245" width="4.3" height="15.0" fill="rgb(253,223,53)" rx="2" ry="2" />
+<text  x="1370.59" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalProjection::Execute (80,295,587,095 cycles, 18.48%)</title><rect x="610.3" y="469" width="255.0" height="15.0" fill="rgb(225,93,22)" rx="2" ry="2" />
+<text  x="613.27" y="479.5" >duckdb::PhysicalProjection::Execute</text>
+</g>
+<g >
+<title>duckdb::ColumnData::ScanVector (1,902,742,804 cycles, 0.44%)</title><rect x="1198.3" y="389" width="6.0" height="15.0" fill="rgb(230,115,27)" rx="2" ry="2" />
+<text  x="1201.27" y="399.5" ></text>
+</g>
+<g >
+<title>[libc.so.6] (437,537,853 cycles, 0.10%)</title><rect x="1325.6" y="213" width="1.4" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="1328.60" y="223.5" ></text>
+</g>
+<g >
+<title>void duckdb::AggregateFunction::StateInitialize&lt;duckdb::(anonymous namespace)::FirstState&lt;long&gt;, duckdb::(anonymous namespace)::FirstFunction&lt;false, true&gt;,  (459,907,569 cycles, 0.11%)</title><rect x="1208.9" y="613" width="1.4" height="15.0" fill="rgb(235,138,33)" rx="2" ry="2" />
+<text  x="1211.88" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorBuffer::Copy (163,316,678 cycles, 0.04%)</title><rect x="1291.3" y="181" width="0.6" height="15.0" fill="rgb(209,18,4)" rx="2" ry="2" />
+<text  x="1294.35" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::BuildFastPath (6,920,844,972 cycles, 1.59%)</title><rect x="111.0" y="261" width="22.0" height="15.0" fill="rgb(248,199,47)" rx="2" ry="2" />
+<text  x="113.99" y="271.5" >d..</text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;unsigned int&gt; (951,228,558 cycles, 0.22%)</title><rect x="222.6" y="373" width="3.0" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="225.58" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::SequenceBuffer::FlattenSliceInternal (537,737,385 cycles, 0.12%)</title><rect x="159.8" y="245" width="1.7" height="15.0" fill="rgb(237,149,35)" rx="2" ry="2" />
+<text  x="162.83" y="255.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;unsigned long&gt; (2,680,810,166 cycles, 0.62%)</title><rect x="1070.1" y="357" width="8.5" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="1073.10" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalProjection::Execute (263,440,558 cycles, 0.06%)</title><rect x="185.2" y="373" width="0.9" height="15.0" fill="rgb(225,93,22)" rx="2" ry="2" />
+<text  x="188.25" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::DataChunk::Reset (156,728,234 cycles, 0.04%)</title><rect x="22.9" y="501" width="0.5" height="15.0" fill="rgb(222,79,19)" rx="2" ry="2" />
+<text  x="25.89" y="511.5" ></text>
+</g>
+<g >
+<title>duckdb::RowOperations::InitializeStates (1,461,346,470 cycles, 0.34%)</title><rect x="1093.8" y="405" width="4.6" height="15.0" fill="rgb(252,217,52)" rx="2" ry="2" />
+<text  x="1096.75" y="415.5" ></text>
+</g>
+<g >
+<title>std::_Sp_counted_base&lt; (154,192,473 cycles, 0.04%)</title><rect x="301.5" y="341" width="0.5" height="15.0" fill="rgb(211,31,7)" rx="2" ry="2" />
+<text  x="304.53" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::ConstructManagedBuffer (130,583,145 cycles, 0.03%)</title><rect x="110.2" y="181" width="0.4" height="15.0" fill="rgb(223,85,20)" rx="2" ry="2" />
+<text  x="113.21" y="191.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,436,309,528 cycles, 0.33%)</title><rect x="1034.7" y="405" width="4.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1037.70" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (1,538,399,362 cycles, 0.35%)</title><rect x="1217.0" y="101" width="4.9" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="1220.04" y="111.5" ></text>
+</g>
+<g >
+<title>duckdb::RowOperations::InitializeStates (135,350,868 cycles, 0.03%)</title><rect x="1251.9" y="213" width="0.4" height="15.0" fill="rgb(252,217,52)" rx="2" ry="2" />
+<text  x="1254.87" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::CreateRowBlock (248,164,107 cycles, 0.06%)</title><rect x="110.1" y="245" width="0.8" height="15.0" fill="rgb(250,210,50)" rx="2" ry="2" />
+<text  x="113.12" y="255.5" ></text>
+</g>
+<g >
+<title>[libc.so.6] (483,459,470 cycles, 0.11%)</title><rect x="186.4" y="437" width="1.6" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="189.44" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::Vector::ToUnifiedFormat (537,737,385 cycles, 0.12%)</title><rect x="159.8" y="293" width="1.7" height="15.0" fill="rgb(233,132,31)" rx="2" ry="2" />
+<text  x="162.83" y="303.5" ></text>
+</g>
+<g >
+<title>unsigned long duckdb::TemplatedMatch&lt;true, duckdb::hugeint_t, duckdb::Equals&gt; (3,220,272,824 cycles, 0.74%)</title><rect x="1281.1" y="181" width="10.2" height="15.0" fill="rgb(225,95,22)" rx="2" ry="2" />
+<text  x="1284.12" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::HyperLogLogP&lt;8ul&gt;::Update (1,330,603,369 cycles, 0.31%)</title><rect x="199.3" y="421" width="4.2" height="15.0" fill="rgb(230,116,27)" rx="2" ry="2" />
+<text  x="202.26" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalHashAggregate::Combine (110,928,745 cycles, 0.03%)</title><rect x="1205.1" y="485" width="0.4" height="15.0" fill="rgb(229,114,27)" rx="2" ry="2" />
+<text  x="1208.11" y="495.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::AppendUnified (33,494,523,778 cycles, 7.71%)</title><rect x="47.0" y="325" width="106.4" height="15.0" fill="rgb(228,108,26)" rx="2" ry="2" />
+<text  x="50.02" y="335.5" >duckdb::Parti..</text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandlesInternal (1,117,734,238 cycles, 0.26%)</title><rect x="134.1" y="245" width="3.5" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="137.07" y="255.5" ></text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildBufferSpace&lt;true&gt; (9,961,425,231 cycles, 2.29%)</title><rect x="232.0" y="405" width="31.6" height="15.0" fill="rgb(214,43,10)" rx="2" ry="2" />
+<text  x="234.99" y="415.5" >vo..</text>
+</g>
+<g >
+<title>extent_try_coalesce_impl (125,204,768 cycles, 0.03%)</title><rect x="1173.7" y="197" width="0.4" height="15.0" fill="rgb(243,179,42)" rx="2" ry="2" />
+<text  x="1176.69" y="207.5" ></text>
+</g>
+<g >
+<title>void duckdb::Store&lt;unsigned long&gt; (1,019,165,788 cycles, 0.23%)</title><rect x="80.9" y="261" width="3.2" height="15.0" fill="rgb(253,222,53)" rx="2" ry="2" />
+<text  x="83.88" y="271.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;unsigned long&gt; (205,065,930 cycles, 0.05%)</title><rect x="297.5" y="405" width="0.6" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="300.47" y="415.5" ></text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildBufferSpace&lt;true&gt; (111,565,326 cycles, 0.03%)</title><rect x="298.2" y="437" width="0.3" height="15.0" fill="rgb(214,43,10)" rx="2" ry="2" />
+<text  x="301.18" y="447.5" ></text>
+</g>
+<g >
+<title>[libc.so.6] (1,716,158,136 cycles, 0.40%)</title><rect x="171.7" y="293" width="5.4" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="174.67" y="303.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Repartition (3,331,905,101 cycles, 0.77%)</title><rect x="283.4" y="453" width="10.6" height="15.0" fill="rgb(219,67,16)" rx="2" ry="2" />
+<text  x="286.39" y="463.5" ></text>
+</g>
+<g >
+<title>duckdb::ColumnSegment::InitializeScan (152,900,390 cycles, 0.04%)</title><rect x="1199.4" y="373" width="0.5" height="15.0" fill="rgb(220,71,17)" rx="2" ry="2" />
+<text  x="1202.38" y="383.5" ></text>
+</g>
+<g >
+<title>extent_merge_impl.isra.0 (107,418,770 cycles, 0.02%)</title><rect x="1173.7" y="181" width="0.4" height="15.0" fill="rgb(243,178,42)" rx="2" ry="2" />
+<text  x="1176.75" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scan (1,599,644,541 cycles, 0.37%)</title><rect x="1362.1" y="213" width="5.1" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="1365.08" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb_je_arena_extent_alloc_large (284,874,314 cycles, 0.07%)</title><rect x="1041.1" y="165" width="0.9" height="15.0" fill="rgb(247,194,46)" rx="2" ry="2" />
+<text  x="1044.07" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::CreateCsrEdgeFunction (8,494,918,040 cycles, 1.96%)</title><rect x="1298.1" y="197" width="27.0" height="15.0" fill="rgb(217,57,13)" rx="2" ry="2" />
+<text  x="1301.12" y="207.5" >d..</text>
+</g>
+<g >
+<title>duckdb::TupleDataSegment::SizeInBytes (348,073,172 cycles, 0.08%)</title><rect x="262.3" y="373" width="1.1" height="15.0" fill="rgb(229,110,26)" rx="2" ry="2" />
+<text  x="265.27" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (747,353,475 cycles, 0.17%)</title><rect x="1353.9" y="165" width="2.4" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="1356.95" y="175.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;long&gt; (112,120,370 cycles, 0.03%)</title><rect x="1389.2" y="629" width="0.4" height="15.0" fill="rgb(214,45,10)" rx="2" ry="2" />
+<text  x="1392.22" y="639.5" ></text>
+</g>
+<g >
+<title>duckdb_je_large_dalloc (277,085,912 cycles, 0.06%)</title><rect x="1173.2" y="245" width="0.9" height="15.0" fill="rgb(220,72,17)" rx="2" ry="2" />
+<text  x="1176.21" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::GatherRHS (1,176,187,980 cycles, 0.27%)</title><rect x="1293.5" y="197" width="3.8" height="15.0" fill="rgb(234,134,32)" rx="2" ry="2" />
+<text  x="1296.53" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (1,475,019,989 cycles, 0.34%)</title><rect x="1351.6" y="181" width="4.7" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="1354.64" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::Checksum (107,759,474 cycles, 0.02%)</title><rect x="1199.4" y="293" width="0.3" height="15.0" fill="rgb(211,32,7)" rx="2" ry="2" />
+<text  x="1202.38" y="303.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::GroupedAggregateHashTable (233,875,068 cycles, 0.05%)</title><rect x="1160.4" y="405" width="0.7" height="15.0" fill="rgb(239,157,37)" rx="2" ry="2" />
+<text  x="1163.37" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::Pin (307,713,307 cycles, 0.07%)</title><rect x="1126.6" y="309" width="1.0" height="15.0" fill="rgb(215,48,11)" rx="2" ry="2" />
+<text  x="1129.64" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::FindOrCreateGroupsInternal (658,360,432 cycles, 0.15%)</title><rect x="1375.3" y="613" width="2.1" height="15.0" fill="rgb(247,196,47)" rx="2" ry="2" />
+<text  x="1378.29" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::AppendUnified (3,801,116,196 cycles, 0.87%)</title><rect x="1239.8" y="213" width="12.1" height="15.0" fill="rgb(228,108,26)" rx="2" ry="2" />
+<text  x="1242.79" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::InitializeChunkState (112,482,827 cycles, 0.03%)</title><rect x="188.8" y="389" width="0.3" height="15.0" fill="rgb(239,158,38)" rx="2" ry="2" />
+<text  x="191.77" y="399.5" ></text>
+</g>
+<g >
+<title>[unknown] (97,821,369 cycles, 0.02%)</title><rect x="1205.8" y="613" width="0.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1208.80" y="623.5" ></text>
+</g>
+<g >
+<title>unsigned long duckdb::TemplatedMatch&lt;true, long, duckdb::NotDistinctFrom&gt; (3,991,147,393 cycles, 0.92%)</title><rect x="1081.1" y="389" width="12.7" height="15.0" fill="rgb(223,86,20)" rx="2" ry="2" />
+<text  x="1084.08" y="399.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;unsigned int&gt; (97,846,113 cycles, 0.02%)</title><rect x="1211.9" y="613" width="0.3" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="1214.86" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorBuffer::Copy (194,094,406 cycles, 0.04%)</title><rect x="1367.8" y="197" width="0.6" height="15.0" fill="rgb(209,18,4)" rx="2" ry="2" />
+<text  x="1370.80" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::BuildChunkPart (883,485,772 cycles, 0.20%)</title><rect x="1039.9" y="341" width="2.9" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="1042.94" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::GetRowPointers (1,130,474,568 cycles, 0.26%)</title><rect x="1379.6" y="629" width="3.6" height="15.0" fill="rgb(230,118,28)" rx="2" ry="2" />
+<text  x="1382.63" y="639.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::Build (972,657,978 cycles, 0.22%)</title><rect x="1247.1" y="165" width="3.1" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="1250.13" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::AcquirePartitionedData (110,928,745 cycles, 0.03%)</title><rect x="1205.1" y="453" width="0.4" height="15.0" fill="rgb(205,4,0)" rx="2" ry="2" />
+<text  x="1208.11" y="463.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorOperations::Hash (415,045,939 cycles, 0.10%)</title><rect x="190.1" y="421" width="1.3" height="15.0" fill="rgb(248,202,48)" rx="2" ry="2" />
+<text  x="193.06" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixPartitionedTupleData::ComputePartitionIndices (953,476,928 cycles, 0.22%)</title><rect x="283.5" y="405" width="3.0" height="15.0" fill="rgb(233,130,31)" rx="2" ry="2" />
+<text  x="286.50" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (1,963,583,215 cycles, 0.45%)</title><rect x="1115.6" y="421" width="6.3" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1118.62" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardVectorBuffer::FlattenSliceInternal (301,265,727 cycles, 0.07%)</title><rect x="177.3" y="261" width="1.0" height="15.0" fill="rgb(238,155,37)" rx="2" ry="2" />
+<text  x="180.31" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::Vector::Flatten (537,737,385 cycles, 0.12%)</title><rect x="159.8" y="277" width="1.7" height="15.0" fill="rgb(214,44,10)" rx="2" ry="2" />
+<text  x="162.83" y="287.5" ></text>
+</g>
+<g >
+<title>void duckdb::ComputePartitionIndicesFunctor::Operation&lt;6ul&gt; (145,147,891 cycles, 0.03%)</title><rect x="84.5" y="309" width="0.4" height="15.0" fill="rgb(247,197,47)" rx="2" ry="2" />
+<text  x="87.46" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::Pin (152,898,880 cycles, 0.04%)</title><rect x="1199.4" y="341" width="0.5" height="15.0" fill="rgb(215,48,11)" rx="2" ry="2" />
+<text  x="1202.38" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb_je_pa_alloc (99,683,076 cycles, 0.02%)</title><rect x="248.0" y="165" width="0.3" height="15.0" fill="rgb(245,184,44)" rx="2" ry="2" />
+<text  x="250.99" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::BufferHandle::~BufferHandle (241,382,130 cycles, 0.06%)</title><rect x="874.7" y="373" width="0.8" height="15.0" fill="rgb(214,45,10)" rx="2" ry="2" />
+<text  x="877.71" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::GetRowPointers (11,154,040,831 cycles, 2.57%)</title><rect x="1256.4" y="213" width="35.5" height="15.0" fill="rgb(230,118,28)" rx="2" ry="2" />
+<text  x="1259.44" y="223.5" >duc..</text>
+</g>
+<g >
+<title>duckdb::AddPointerToCompare (2,050,858,103 cycles, 0.47%)</title><rect x="1274.6" y="197" width="6.5" height="15.0" fill="rgb(227,101,24)" rx="2" ry="2" />
+<text  x="1277.55" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::BuildChunkPart (366,751,498 cycles, 0.08%)</title><rect x="109.8" y="261" width="1.2" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="112.83" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb_je_malloc_default (131,978,784 cycles, 0.03%)</title><rect x="247.9" y="213" width="0.5" height="15.0" fill="rgb(254,226,54)" rx="2" ry="2" />
+<text  x="250.94" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::ColumnData::BeginScanVectorInternal (349,791,796 cycles, 0.08%)</title><rect x="1198.3" y="373" width="1.1" height="15.0" fill="rgb(241,169,40)" rx="2" ry="2" />
+<text  x="1201.27" y="383.5" ></text>
+</g>
+<g >
+<title>void duckdb::ComputePartitionIndicesFunctor::Operation&lt;0ul&gt; (183,243,350 cycles, 0.04%)</title><rect x="1078.6" y="389" width="0.6" height="15.0" fill="rgb(236,145,34)" rx="2" ry="2" />
+<text  x="1081.62" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorBuffer::Flatten (537,737,385 cycles, 0.12%)</title><rect x="159.8" y="261" width="1.7" height="15.0" fill="rgb(225,95,22)" rx="2" ry="2" />
+<text  x="162.83" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalTableScan::GetDataInternal (2,452,476,106 cycles, 0.56%)</title><rect x="1197.1" y="485" width="7.8" height="15.0" fill="rgb(225,92,22)" rx="2" ry="2" />
+<text  x="1200.09" y="495.5" ></text>
+</g>
+<g >
+<title>duckdb::SingleFileBlockManager::Prefetch (114,440,663 cycles, 0.03%)</title><rect x="1197.3" y="405" width="0.4" height="15.0" fill="rgb(217,55,13)" rx="2" ry="2" />
+<text  x="1200.34" y="415.5" ></text>
+</g>
+<g >
+<title>void duckdb::ComputePartitionIndicesFunctor::Operation&lt;7ul&gt; (166,272,418 cycles, 0.04%)</title><rect x="231.4" y="405" width="0.5" height="15.0" fill="rgb(241,167,40)" rx="2" ry="2" />
+<text  x="234.36" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::FindOrCreateGroupsInternal (10,065,989,528 cycles, 2.32%)</title><rect x="1327.1" y="213" width="32.0" height="15.0" fill="rgb(247,196,47)" rx="2" ry="2" />
+<text  x="1330.09" y="223.5" >du..</text>
+</g>
+<g >
+<title>duckdb::InitializeValidityMask (436,005,152 cycles, 0.10%)</title><rect x="1206.5" y="613" width="1.4" height="15.0" fill="rgb(249,206,49)" rx="2" ry="2" />
+<text  x="1209.48" y="623.5" ></text>
+</g>
+<g >
+<title>pac_alloc_impl (245,928,606 cycles, 0.06%)</title><rect x="1041.2" y="133" width="0.8" height="15.0" fill="rgb(214,43,10)" rx="2" ry="2" />
+<text  x="1044.19" y="143.5" ></text>
+</g>
+<g >
+<title>void duckdb::Store&lt;unsigned long&gt; (295,725,597 cycles, 0.07%)</title><rect x="1210.8" y="613" width="0.9" height="15.0" fill="rgb(253,222,53)" rx="2" ry="2" />
+<text  x="1213.80" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorOperations::Copy (1,159,376,645 cycles, 0.27%)</title><rect x="1163.3" y="421" width="3.7" height="15.0" fill="rgb(250,208,49)" rx="2" ry="2" />
+<text  x="1166.27" y="431.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;long&gt; (8,324,846,661 cycles, 1.92%)</title><rect x="1130.4" y="357" width="26.4" height="15.0" fill="rgb(209,20,4)" rx="2" ry="2" />
+<text  x="1133.40" y="367.5" >v..</text>
+</g>
+<g >
+<title>duckdb::ColumnData::ScanVector (296,334,525 cycles, 0.07%)</title><rect x="1372.4" y="181" width="0.9" height="15.0" fill="rgb(230,115,27)" rx="2" ry="2" />
+<text  x="1375.35" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb_shell::ProcessFile (50,888,250,527 cycles, 11.71%)</title><rect x="1212.2" y="549" width="161.7" height="15.0" fill="rgb(247,196,47)" rx="2" ry="2" />
+<text  x="1215.24" y="559.5" >duckdb_shell::Proces..</text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::Execute (306,941,475 cycles, 0.07%)</title><rect x="185.1" y="389" width="1.0" height="15.0" fill="rgb(251,212,50)" rx="2" ry="2" />
+<text  x="188.11" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::CreateCsrEdgeFunction (59,829,337,598 cycles, 13.77%)</title><rect x="611.7" y="405" width="190.0" height="15.0" fill="rgb(217,57,13)" rx="2" ry="2" />
+<text  x="614.69" y="415.5" >duckdb::CreateCsrEdgeFun..</text>
+</g>
+<g >
+<title>duckdb_je_arena_extent_alloc_large (99,683,076 cycles, 0.02%)</title><rect x="248.0" y="181" width="0.3" height="15.0" fill="rgb(247,194,46)" rx="2" ry="2" />
+<text  x="250.99" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::CollectionScanState::ProcessPreparedScan (326,952,481 cycles, 0.08%)</title><rect x="1372.3" y="245" width="1.0" height="15.0" fill="rgb(232,126,30)" rx="2" ry="2" />
+<text  x="1375.26" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::InitializeAppendStateInternal (292,173,357 cycles, 0.07%)</title><rect x="188.5" y="421" width="0.9" height="15.0" fill="rgb(251,215,51)" rx="2" ry="2" />
+<text  x="191.51" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::CachingPhysicalOperator::Execute (96,886,679,646 cycles, 22.30%)</title><rect x="300.3" y="469" width="307.8" height="15.0" fill="rgb(250,208,49)" rx="2" ry="2" />
+<text  x="303.34" y="479.5" >duckdb::CachingPhysicalOperator::Execute</text>
+</g>
+<g >
+<title>duckdb::VectorOperations::Hash (288,828,359 cycles, 0.07%)</title><rect x="294.9" y="437" width="0.9" height="15.0" fill="rgb(248,202,48)" rx="2" ry="2" />
+<text  x="297.90" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::CollectionScanState::ProcessPreparedScan (2,064,625,561 cycles, 0.48%)</title><rect x="1197.8" y="453" width="6.5" height="15.0" fill="rgb(232,126,30)" rx="2" ry="2" />
+<text  x="1200.76" y="463.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (221,650,429 cycles, 0.05%)</title><rect x="1234.0" y="85" width="0.7" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1237.04" y="95.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorBuffer::FlattenSlice (143,606,205 cycles, 0.03%)</title><rect x="290.3" y="373" width="0.5" height="15.0" fill="rgb(221,77,18)" rx="2" ry="2" />
+<text  x="293.30" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::RowOperations::InitializeStates (1,249,083,947 cycles, 0.29%)</title><rect x="276.0" y="421" width="4.0" height="15.0" fill="rgb(252,217,52)" rx="2" ry="2" />
+<text  x="279.00" y="431.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;long&gt; (309,307,302 cycles, 0.07%)</title><rect x="1388.2" y="629" width="1.0" height="15.0" fill="rgb(209,20,4)" rx="2" ry="2" />
+<text  x="1391.23" y="639.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::PushInputChunk (7,281,141,807 cycles, 1.68%)</title><rect x="1214.1" y="213" width="23.1" height="15.0" fill="rgb(211,29,6)" rx="2" ry="2" />
+<text  x="1217.09" y="223.5" >d..</text>
+</g>
+<g >
+<title>duckdb::CreateCsrVertexFunction (915,123,937 cycles, 0.21%)</title><rect x="801.7" y="405" width="2.9" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="804.74" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::ScanAtIndex (1,599,644,541 cycles, 0.37%)</title><rect x="1362.1" y="197" width="5.1" height="15.0" fill="rgb(209,18,4)" rx="2" ry="2" />
+<text  x="1365.08" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb_shell::ShellState::ProcessInput (50,888,250,527 cycles, 11.71%)</title><rect x="1212.2" y="517" width="161.7" height="15.0" fill="rgb(248,200,47)" rx="2" ry="2" />
+<text  x="1215.24" y="527.5" >duckdb_shell::ShellS..</text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (724,316,682 cycles, 0.17%)</title><rect x="295.8" y="437" width="2.3" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="298.82" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (2,536,838,234 cycles, 0.58%)</title><rect x="303.6" y="405" width="8.1" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="306.65" y="415.5" ></text>
+</g>
+<g >
+<title>[unknown] (309,307,302 cycles, 0.07%)</title><rect x="1388.2" y="613" width="1.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1391.23" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::unique_ptr&lt;duckdb::SegmentScanState, std::default_delete&lt;duckdb::SegmentScanState&gt;, true&gt; duckdb::BitpackingInitScan&lt;unsigned long&gt; (301,320,397 cycles, 0.07%)</title><rect x="1198.4" y="341" width="1.0" height="15.0" fill="rgb(212,36,8)" rx="2" ry="2" />
+<text  x="1201.42" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::Build (6,434,933,168 cycles, 1.48%)</title><rect x="241.8" y="373" width="20.5" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="244.83" y="383.5" ></text>
+</g>
+<g >
+<title>void duckdb::AggregateFunction::StateCombine&lt;long, duckdb::(anonymous namespace)::CountStarFunction&gt; (2,603,263,016 cycles, 0.60%)</title><rect x="1107.2" y="405" width="8.3" height="15.0" fill="rgb(221,75,18)" rx="2" ry="2" />
+<text  x="1110.24" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorCacheEntry::ResetFromCache (424,669,565 cycles, 0.10%)</title><rect x="608.8" y="453" width="1.4" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="611.82" y="463.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;long&gt; (2,494,569,025 cycles, 0.57%)</title><rect x="70.9" y="277" width="7.9" height="15.0" fill="rgb(214,45,10)" rx="2" ry="2" />
+<text  x="73.92" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalUngroupedAggregate::Sink (209,153,993 cycles, 0.05%)</title><rect x="299.3" y="485" width="0.7" height="15.0" fill="rgb(242,171,40)" rx="2" ry="2" />
+<text  x="302.29" y="495.5" ></text>
+</g>
+<g >
+<title>duckdb::CrossProductExecutor::Execute (103,948,484 cycles, 0.02%)</title><rect x="1255.1" y="245" width="0.3" height="15.0" fill="rgb(228,106,25)" rx="2" ry="2" />
+<text  x="1258.10" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineBroadcastExchangeLocalState::Push (51,122,361,757 cycles, 11.77%)</title><rect x="23.8" y="453" width="162.4" height="15.0" fill="rgb(222,78,18)" rx="2" ry="2" />
+<text  x="26.79" y="463.5" >duckdb::PipelineBroa..</text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::Finalize (510,016,600 cycles, 0.12%)</title><rect x="1212.3" y="309" width="1.6" height="15.0" fill="rgb(226,97,23)" rx="2" ry="2" />
+<text  x="1215.30" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::DatabaseInstance::~DatabaseInstance (112,600,144 cycles, 0.03%)</title><rect x="1374.1" y="517" width="0.3" height="15.0" fill="rgb(238,154,36)" rx="2" ry="2" />
+<text  x="1377.08" y="527.5" ></text>
+</g>
+<g >
+<title>duckdb::RowGroupCollection::NextParallelScan (127,420,736 cycles, 0.03%)</title><rect x="1204.4" y="437" width="0.4" height="15.0" fill="rgb(208,15,3)" rx="2" ry="2" />
+<text  x="1207.37" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixHTLocalSourceState::Finalize (13,218,906,887 cycles, 3.04%)</title><rect x="1325.6" y="245" width="42.0" height="15.0" fill="rgb(232,126,30)" rx="2" ry="2" />
+<text  x="1328.60" y="255.5" >duc..</text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;long&gt; (817,758,750 cycles, 0.19%)</title><rect x="1368.9" y="165" width="2.6" height="15.0" fill="rgb(209,20,4)" rx="2" ry="2" />
+<text  x="1371.92" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (352,708,396 cycles, 0.08%)</title><rect x="297.0" y="421" width="1.1" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="300.00" y="431.5" ></text>
+</g>
+<g >
+<title>unsigned long duckdb::TemplatedMatch&lt;true, duckdb::hugeint_t, duckdb::Equals&gt; (24,781,836,768 cycles, 5.70%)</title><rect x="484.4" y="389" width="78.7" height="15.0" fill="rgb(225,95,22)" rx="2" ry="2" />
+<text  x="487.36" y="399.5" >unsigned ..</text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (121,883,831 cycles, 0.03%)</title><rect x="1384.7" y="629" width="0.4" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1387.73" y="639.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::InitializeChunkStateInternal (1,208,338,526 cycles, 0.28%)</title><rect x="1123.8" y="373" width="3.9" height="15.0" fill="rgb(225,94,22)" rx="2" ry="2" />
+<text  x="1126.83" y="383.5" ></text>
+</g>
+<g >
+<title>unsigned long duckdb::TemplatedMatch&lt;true, long, duckdb::NotDistinctFrom&gt; (502,945,754 cycles, 0.12%)</title><rect x="1356.9" y="181" width="1.6" height="15.0" fill="rgb(223,86,20)" rx="2" ry="2" />
+<text  x="1359.94" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalHashAggregate::Sink (7,190,701,933 cycles, 1.66%)</title><rect x="1214.2" y="181" width="22.8" height="15.0" fill="rgb(242,170,40)" rx="2" ry="2" />
+<text  x="1217.19" y="191.5" >d..</text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (9,114,973,533 cycles, 2.10%)</title><rect x="1130.4" y="373" width="28.9" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1133.40" y="383.5" >du..</text>
+</g>
+<g >
+<title>RunShell (50,949,188,329 cycles, 11.73%)</title><rect x="1212.2" y="565" width="161.9" height="15.0" fill="rgb(211,30,7)" rx="2" ry="2" />
+<text  x="1215.24" y="575.5" >RunShell</text>
+</g>
+<g >
+<title>extent_recycle (228,023,812 cycles, 0.05%)</title><rect x="1041.2" y="85" width="0.7" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="1044.19" y="95.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::Build (204,854,239 cycles, 0.05%)</title><rect x="290.9" y="373" width="0.7" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="293.91" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorCacheEntry::ResetFromCache (226,576,728 cycles, 0.05%)</title><rect x="1122.6" y="373" width="0.7" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="1125.62" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (124,268,268 cycles, 0.03%)</title><rect x="1254.4" y="229" width="0.4" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="1257.39" y="239.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;unsigned long&gt; (1,708,101,423 cycles, 0.39%)</title><rect x="164.7" y="277" width="5.4" height="15.0" fill="rgb(240,164,39)" rx="2" ry="2" />
+<text  x="167.71" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandles (116,127,727 cycles, 0.03%)</title><rect x="188.1" y="389" width="0.4" height="15.0" fill="rgb(254,227,54)" rx="2" ry="2" />
+<text  x="191.14" y="399.5" ></text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildPartitionSel&lt;true&gt; (468,788,572 cycles, 0.11%)</title><rect x="1250.4" y="197" width="1.5" height="15.0" fill="rgb(232,127,30)" rx="2" ry="2" />
+<text  x="1253.38" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::Repartition (3,297,422,959 cycles, 0.76%)</title><rect x="283.5" y="437" width="10.5" height="15.0" fill="rgb(226,99,23)" rx="2" ry="2" />
+<text  x="286.50" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::InitializeChunkStateInternal (123,843,927 cycles, 0.03%)</title><rect x="183.5" y="277" width="0.4" height="15.0" fill="rgb(225,94,22)" rx="2" ry="2" />
+<text  x="186.48" y="287.5" ></text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildPartitionSel&lt;true&gt; (644,939,799 cycles, 0.15%)</title><rect x="1230.5" y="101" width="2.0" height="15.0" fill="rgb(232,127,30)" rx="2" ry="2" />
+<text  x="1233.46" y="111.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::Allocate (252,346,061 cycles, 0.06%)</title><rect x="247.8" y="309" width="0.8" height="15.0" fill="rgb(221,73,17)" rx="2" ry="2" />
+<text  x="250.83" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::ScanStructure::ScanInnerJoin (594,750,942 cycles, 0.14%)</title><rect x="606.0" y="405" width="1.9" height="15.0" fill="rgb(208,15,3)" rx="2" ry="2" />
+<text  x="609.01" y="415.5" ></text>
+</g>
+<g >
+<title>unsigned long duckdb::Hash&lt;duckdb::hugeint_t&gt; (284,916,953 cycles, 0.07%)</title><rect x="1291.9" y="181" width="0.9" height="15.0" fill="rgb(234,135,32)" rx="2" ry="2" />
+<text  x="1294.87" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalHashAggregate::GetDataInternal (104,328,386,321 cycles, 24.01%)</title><rect x="865.5" y="485" width="331.4" height="15.0" fill="rgb(250,210,50)" rx="2" ry="2" />
+<text  x="868.54" y="495.5" >duckdb::PhysicalHashAggregate::GetDataInternal</text>
+</g>
+<g >
+<title>void duckdb::(anonymous namespace)::TemplatedLoopCombineHash&lt;false, long, false&gt; (815,295,864 cycles, 0.19%)</title><rect x="31.6" y="325" width="2.6" height="15.0" fill="rgb(222,78,18)" rx="2" ry="2" />
+<text  x="34.62" y="335.5" ></text>
+</g>
+<g >
+<title>void duckdb::ComputePartitionIndicesFunctor::Operation&lt;8ul&gt; (183,822,333 cycles, 0.04%)</title><rect x="85.8" y="309" width="0.6" height="15.0" fill="rgb(234,137,32)" rx="2" ry="2" />
+<text  x="88.82" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandles (107,957,746 cycles, 0.02%)</title><rect x="183.9" y="277" width="0.3" height="15.0" fill="rgb(254,227,54)" rx="2" ry="2" />
+<text  x="186.87" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::InitializeChunkState (2,203,109,389 cycles, 0.51%)</title><rect x="1123.3" y="389" width="7.0" height="15.0" fill="rgb(230,118,28)" rx="2" ry="2" />
+<text  x="1126.34" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::unique_ptr&lt;duckdb::SegmentScanState, std::default_delete&lt;duckdb::SegmentScanState&gt;, true&gt; duckdb::BitpackingInitScan&lt;unsigned long&gt; (152,900,390 cycles, 0.04%)</title><rect x="1199.4" y="357" width="0.5" height="15.0" fill="rgb(212,36,8)" rx="2" ry="2" />
+<text  x="1202.38" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::DataChunk::Reset (126,189,809 cycles, 0.03%)</title><rect x="302.1" y="405" width="0.4" height="15.0" fill="rgb(222,79,19)" rx="2" ry="2" />
+<text  x="305.14" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb_shell::ShellState::Destroy (112,600,144 cycles, 0.03%)</title><rect x="1374.1" y="549" width="0.3" height="15.0" fill="rgb(238,153,36)" rx="2" ry="2" />
+<text  x="1377.08" y="559.5" ></text>
+</g>
+<g >
+<title>std::vector&lt;long, std::allocator&lt;long&gt; &gt;::_M_fill_insert (1,750,654,871 cycles, 0.40%)</title><rect x="612.3" y="389" width="5.6" height="15.0" fill="rgb(227,105,25)" rx="2" ry="2" />
+<text  x="615.30" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (7,069,050,472 cycles, 1.63%)</title><rect x="1174.3" y="405" width="22.5" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1177.31" y="415.5" >d..</text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::BuildFastPath (1,043,653,155 cycles, 0.24%)</title><rect x="1226.1" y="53" width="3.3" height="15.0" fill="rgb(248,199,47)" rx="2" ry="2" />
+<text  x="1229.10" y="63.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::InitializeChunkState (121,236,310 cycles, 0.03%)</title><rect x="1368.5" y="197" width="0.4" height="15.0" fill="rgb(230,118,28)" rx="2" ry="2" />
+<text  x="1371.54" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::FindOrCreateGroupsInternal (221,255,735 cycles, 0.05%)</title><rect x="1377.4" y="629" width="0.7" height="15.0" fill="rgb(247,196,47)" rx="2" ry="2" />
+<text  x="1380.38" y="639.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::InitializeChunkStateInternal (385,791,222 cycles, 0.09%)</title><rect x="1042.9" y="341" width="1.2" height="15.0" fill="rgb(225,94,22)" rx="2" ry="2" />
+<text  x="1045.86" y="351.5" ></text>
+</g>
+<g >
+<title>__libc_start_main (51,061,788,473 cycles, 11.75%)</title><rect x="1212.2" y="613" width="162.2" height="15.0" fill="rgb(236,142,34)" rx="2" ry="2" />
+<text  x="1215.24" y="623.5" >__libc_start_main</text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Abandon (1,123,828,662 cycles, 0.26%)</title><rect x="186.4" y="453" width="3.6" height="15.0" fill="rgb(207,11,2)" rx="2" ry="2" />
+<text  x="189.44" y="463.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::GetRowPointer (121,332,988 cycles, 0.03%)</title><rect x="1171.9" y="373" width="0.4" height="15.0" fill="rgb(251,212,50)" rx="2" ry="2" />
+<text  x="1174.93" y="383.5" ></text>
+</g>
+<g >
+<title>void duckdb::ComputePartitionIndicesFunctor::Operation&lt;7ul&gt; (283,958,561 cycles, 0.07%)</title><rect x="84.9" y="309" width="0.9" height="15.0" fill="rgb(241,167,40)" rx="2" ry="2" />
+<text  x="87.92" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalHashAggregate::Sink (5,328,144,609 cycles, 1.23%)</title><rect x="1237.3" y="277" width="16.9" height="15.0" fill="rgb(242,170,40)" rx="2" ry="2" />
+<text  x="1240.26" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::GetBlockAllocationSize (149,119,168 cycles, 0.03%)</title><rect x="282.9" y="421" width="0.5" height="15.0" fill="rgb(205,4,1)" rx="2" ry="2" />
+<text  x="285.92" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scan (1,058,873,717 cycles, 0.24%)</title><rect x="1368.5" y="229" width="3.4" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="1371.54" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Combine (89,690,330,401 cycles, 20.64%)</title><rect x="875.5" y="437" width="284.9" height="15.0" fill="rgb(242,174,41)" rx="2" ry="2" />
+<text  x="878.48" y="447.5" >duckdb::GroupedAggregateHashTable::Com..</text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::Build (1,609,961,403 cycles, 0.37%)</title><rect x="1224.8" y="69" width="5.1" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="1227.82" y="79.5" ></text>
+</g>
+<g >
+<title>duckdb::FileBuffer::ReallocBuffer (101,641,888 cycles, 0.02%)</title><rect x="110.3" y="149" width="0.3" height="15.0" fill="rgb(234,134,32)" rx="2" ry="2" />
+<text  x="113.26" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb_je_free_default (107,957,746 cycles, 0.02%)</title><rect x="183.9" y="149" width="0.3" height="15.0" fill="rgb(236,145,34)" rx="2" ry="2" />
+<text  x="186.87" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::DuckTableScanState::TableScanFunc (2,419,247,547 cycles, 0.56%)</title><rect x="1197.1" y="469" width="7.7" height="15.0" fill="rgb(224,90,21)" rx="2" ry="2" />
+<text  x="1200.14" y="479.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorBuffer::FlattenSlice (301,265,727 cycles, 0.07%)</title><rect x="177.3" y="277" width="1.0" height="15.0" fill="rgb(221,77,18)" rx="2" ry="2" />
+<text  x="180.31" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Build (13,687,777,360 cycles, 3.15%)</title><rect x="96.8" y="293" width="43.4" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="99.77" y="303.5" >duck..</text>
+</g>
+<g >
+<title>duckdb::FileBuffer::~FileBuffer (107,957,746 cycles, 0.02%)</title><rect x="183.9" y="181" width="0.3" height="15.0" fill="rgb(250,208,49)" rx="2" ry="2" />
+<text  x="186.87" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (300,675,772 cycles, 0.07%)</title><rect x="1255.5" y="197" width="0.9" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="1258.48" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::CastFunction (215,355,765 cycles, 0.05%)</title><rect x="611.0" y="405" width="0.7" height="15.0" fill="rgb(237,149,35)" rx="2" ry="2" />
+<text  x="614.01" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::Allocate (709,558,245 cycles, 0.16%)</title><rect x="1040.3" y="293" width="2.3" height="15.0" fill="rgb(221,73,17)" rx="2" ry="2" />
+<text  x="1043.33" y="303.5" ></text>
+</g>
+<g >
+<title>duckdb::DataChunk::Hash (1,524,508,505 cycles, 0.35%)</title><rect x="29.4" y="341" width="4.8" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="32.37" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::RowGroup::ProcessPreparedScan (2,048,199,516 cycles, 0.47%)</title><rect x="1197.8" y="437" width="6.5" height="15.0" fill="rgb(244,182,43)" rx="2" ry="2" />
+<text  x="1200.81" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (104,129,500 cycles, 0.02%)</title><rect x="1254.5" y="213" width="0.3" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="1257.45" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::DataChunk::Hash (168,563,008 cycles, 0.04%)</title><rect x="1237.7" y="229" width="0.5" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="1240.69" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::Allocator::AllocateData (411,847,788 cycles, 0.09%)</title><rect x="1040.7" y="213" width="1.3" height="15.0" fill="rgb(209,22,5)" rx="2" ry="2" />
+<text  x="1043.72" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Build (209,477,060 cycles, 0.05%)</title><rect x="1351.0" y="165" width="0.6" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="1353.97" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::DataChunk::Reset (141,654,823 cycles, 0.03%)</title><rect x="804.6" y="405" width="0.5" height="15.0" fill="rgb(222,79,19)" rx="2" ry="2" />
+<text  x="807.64" y="415.5" ></text>
+</g>
+<g >
+<title>[libc.so.6] (118,174,034 cycles, 0.03%)</title><rect x="1078.7" y="373" width="0.3" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="1081.66" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Repartition (6,231,620,959 cycles, 1.43%)</title><rect x="164.5" y="357" width="19.8" height="15.0" fill="rgb(219,67,16)" rx="2" ry="2" />
+<text  x="167.52" y="367.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;unsigned long&gt; (1,778,623,118 cycles, 0.41%)</title><rect x="225.6" y="373" width="5.6" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="228.60" y="383.5" ></text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildPartitionSel&lt;true&gt; (201,183,197 cycles, 0.05%)</title><rect x="1236.1" y="101" width="0.6" height="15.0" fill="rgb(232,127,30)" rx="2" ry="2" />
+<text  x="1239.09" y="111.5" ></text>
+</g>
+<g >
+<title>[unknown] (673,651,039 cycles, 0.16%)</title><rect x="1218.0" y="69" width="2.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1220.99" y="79.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Abandon (1,397,992,024 cycles, 0.32%)</title><rect x="24.7" y="357" width="4.5" height="15.0" fill="rgb(207,11,2)" rx="2" ry="2" />
+<text  x="27.74" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::ColumnDataCollectionSegment::ReadVectorInternal (187,867,645 cycles, 0.04%)</title><rect x="301.5" y="373" width="0.6" height="15.0" fill="rgb(220,69,16)" rx="2" ry="2" />
+<text  x="304.48" y="383.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;unsigned int&gt; (170,286,772 cycles, 0.04%)</title><rect x="1243.1" y="165" width="0.6" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="1246.12" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixPartitionedTupleData::ComputePartitionIndices (1,724,638,582 cycles, 0.40%)</title><rect x="164.7" y="309" width="5.4" height="15.0" fill="rgb(233,130,31)" rx="2" ry="2" />
+<text  x="167.66" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::FlatVector::SetSize (162,034,399 cycles, 0.04%)</title><rect x="129.3" y="245" width="0.5" height="15.0" fill="rgb(234,133,32)" rx="2" ry="2" />
+<text  x="132.32" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (79,994,829,556 cycles, 18.41%)</title><rect x="610.6" y="437" width="254.1" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="613.63" y="447.5" >duckdb::ExpressionExecutor::Execute</text>
+</g>
+<g >
+<title>duckdb::FlattenVectorBuffer (111,770,404 cycles, 0.03%)</title><rect x="290.3" y="341" width="0.4" height="15.0" fill="rgb(225,92,22)" rx="2" ry="2" />
+<text  x="293.35" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixPartitionedHashTable::Sink (5,328,144,609 cycles, 1.23%)</title><rect x="1237.3" y="261" width="16.9" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="1240.26" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::Repartition (911,478,254 cycles, 0.21%)</title><rect x="1234.0" y="133" width="2.9" height="15.0" fill="rgb(226,99,23)" rx="2" ry="2" />
+<text  x="1237.04" y="143.5" ></text>
+</g>
+<g >
+<title>duckdb::HashJoinFinalizeTask::ExecuteTask (527,232,428 cycles, 0.12%)</title><rect x="1212.2" y="325" width="1.7" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1215.24" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::AppendUnified (4,901,545,126 cycles, 1.13%)</title><rect x="1216.9" y="117" width="15.6" height="15.0" fill="rgb(228,108,26)" rx="2" ry="2" />
+<text  x="1219.94" y="127.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::Append (5,893,254,868 cycles, 1.36%)</title><rect x="164.6" y="325" width="18.7" height="15.0" fill="rgb(252,217,51)" rx="2" ry="2" />
+<text  x="167.62" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixPartitionedHashTable::GetData (14,574,538,254 cycles, 3.35%)</title><rect x="1325.6" y="261" width="46.3" height="15.0" fill="rgb(225,92,22)" rx="2" ry="2" />
+<text  x="1328.60" y="271.5" >duck..</text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (1,643,021,990 cycles, 0.38%)</title><rect x="1239.9" y="197" width="5.2" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="1242.90" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb_shell::ShellState::ExecuteStatement (50,873,555,799 cycles, 11.71%)</title><rect x="1212.2" y="469" width="161.6" height="15.0" fill="rgb(206,6,1)" rx="2" ry="2" />
+<text  x="1215.24" y="479.5" >duckdb_shell::ShellS..</text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::PushFinalize (183,420,466 cycles, 0.04%)</title><rect x="1204.9" y="501" width="0.6" height="15.0" fill="rgb(250,207,49)" rx="2" ry="2" />
+<text  x="1207.88" y="511.5" ></text>
+</g>
+<g >
+<title>duckdb::Vector::Initialize (97,107,789 cycles, 0.02%)</title><rect x="1292.8" y="197" width="0.3" height="15.0" fill="rgb(221,76,18)" rx="2" ry="2" />
+<text  x="1295.77" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::AppendUnified (22,827,100,695 cycles, 5.25%)</title><rect x="203.5" y="421" width="72.5" height="15.0" fill="rgb(228,108,26)" rx="2" ry="2" />
+<text  x="206.49" y="431.5" >duckdb::..</text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::Repartition (6,201,448,974 cycles, 1.43%)</title><rect x="164.6" y="341" width="19.7" height="15.0" fill="rgb(226,99,23)" rx="2" ry="2" />
+<text  x="167.57" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::FileBuffer::~FileBuffer (107,957,746 cycles, 0.02%)</title><rect x="183.9" y="165" width="0.3" height="15.0" fill="rgb(250,208,49)" rx="2" ry="2" />
+<text  x="186.87" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::Unpin (455,968,548 cycles, 0.10%)</title><rect x="1172.8" y="325" width="1.4" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="1175.75" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalHashAggregate::GetDataInternal (14,574,538,254 cycles, 3.35%)</title><rect x="1325.6" y="277" width="46.3" height="15.0" fill="rgb(250,210,50)" rx="2" ry="2" />
+<text  x="1328.60" y="287.5" >duck..</text>
+</g>
+<g >
+<title>duckdb::CopyVectorBuffer (163,316,678 cycles, 0.04%)</title><rect x="1291.3" y="165" width="0.6" height="15.0" fill="rgb(208,15,3)" rx="2" ry="2" />
+<text  x="1294.35" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Combine (12,714,873,568 cycles, 2.93%)</title><rect x="1327.0" y="229" width="40.4" height="15.0" fill="rgb(242,174,41)" rx="2" ry="2" />
+<text  x="1330.05" y="239.5" >duc..</text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::ScanStructure::NextInnerJoin (1,347,098,927 cycles, 0.31%)</title><rect x="1293.3" y="213" width="4.3" height="15.0" fill="rgb(240,163,39)" rx="2" ry="2" />
+<text  x="1296.33" y="223.5" ></text>
+</g>
+<g >
+<title>[libc.so.6] (268,877,764 cycles, 0.06%)</title><rect x="1235.0" y="85" width="0.8" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="1237.95" y="95.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::ScanAtIndex (1,058,873,717 cycles, 0.24%)</title><rect x="1368.5" y="213" width="3.4" height="15.0" fill="rgb(209,18,4)" rx="2" ry="2" />
+<text  x="1371.54" y="223.5" ></text>
+</g>
+<g >
+<title>void duckdb::AggregateFunction::UnaryScatterUpdate&lt;duckdb::(anonymous namespace)::FirstState&lt;long&gt;, long, duckdb::(anonymous namespace)::FirstFunction&lt;false, true&gt; &gt; (966,860,912 cycles, 0.22%)</title><rect x="158.5" y="309" width="3.0" height="15.0" fill="rgb(241,165,39)" rx="2" ry="2" />
+<text  x="161.47" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::RowGroup::InitializeColumnScans (127,420,736 cycles, 0.03%)</title><rect x="1204.4" y="405" width="0.4" height="15.0" fill="rgb(241,167,39)" rx="2" ry="2" />
+<text  x="1207.37" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorCacheEntry::ResetFromCache (156,728,234 cycles, 0.04%)</title><rect x="22.9" y="485" width="0.5" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="25.89" y="495.5" ></text>
+</g>
+<g >
+<title>void duckdb::ScalarExecutor::ExecuteFlat&lt;false, 0ul, int, duckdb::VariadicLambdaAdapter&lt;int, duckdb::CreateCsrEdgeFunction (141,807,514 cycles, 0.03%)</title><rect x="1210.3" y="613" width="0.5" height="15.0" fill="rgb(228,109,26)" rx="2" ry="2" />
+<text  x="1213.34" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineTask::ExecuteTask (50,213,818,669 cycles, 11.56%)</title><rect x="1214.0" y="325" width="159.5" height="15.0" fill="rgb(216,50,12)" rx="2" ry="2" />
+<text  x="1217.04" y="335.5" >duckdb::PipelineTask..</text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::Repartition (99,086,258 cycles, 0.02%)</title><rect x="1237.4" y="229" width="0.3" height="15.0" fill="rgb(226,99,23)" rx="2" ry="2" />
+<text  x="1240.37" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::ScanStructure::NextInnerJoin (9,994,152,311 cycles, 2.30%)</title><rect x="576.3" y="421" width="31.7" height="15.0" fill="rgb(240,163,39)" rx="2" ry="2" />
+<text  x="579.30" y="431.5" >du..</text>
+</g>
+<g >
+<title>[libc.so.6] (2,758,743,960 cycles, 0.63%)</title><rect x="865.8" y="421" width="8.8" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="868.83" y="431.5" ></text>
+</g>
+<g >
+<title>void duckdb::(anonymous namespace)::TemplatedLoopCombineHash&lt;false, unsigned int, false&gt; (1,026,542,932 cycles, 0.24%)</title><rect x="191.4" y="421" width="3.2" height="15.0" fill="rgb(205,3,0)" rx="2" ry="2" />
+<text  x="194.38" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataSegment::SizeInBytes (121,985,668 cycles, 0.03%)</title><rect x="1229.9" y="69" width="0.4" height="15.0" fill="rgb(229,110,26)" rx="2" ry="2" />
+<text  x="1232.93" y="79.5" ></text>
+</g>
+<g >
+<title>[unknown] (199,235,456 cycles, 0.05%)</title><rect x="296.4" y="405" width="0.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="299.37" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::InitializeChunkStateInternal (101,179,988 cycles, 0.02%)</title><rect x="1384.3" y="629" width="0.3" height="15.0" fill="rgb(225,94,22)" rx="2" ry="2" />
+<text  x="1387.29" y="639.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandles (1,402,356,945 cycles, 0.32%)</title><rect x="133.2" y="261" width="4.4" height="15.0" fill="rgb(254,227,54)" rx="2" ry="2" />
+<text  x="136.17" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Build (1,625,717,658 cycles, 0.37%)</title><rect x="1039.6" y="373" width="5.2" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="1042.65" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::AcquirePartitionedData (277,222,378 cycles, 0.06%)</title><rect x="874.6" y="437" width="0.9" height="15.0" fill="rgb(205,4,0)" rx="2" ry="2" />
+<text  x="877.60" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::BlockHandle::Load (301,320,397 cycles, 0.07%)</title><rect x="1198.4" y="309" width="1.0" height="15.0" fill="rgb(252,218,52)" rx="2" ry="2" />
+<text  x="1201.42" y="319.5" ></text>
+</g>
+<g >
+<title>void duckdb::TemplatedGenerateSequence&lt;long&gt; (300,558,336 cycles, 0.07%)</title><rect x="160.6" y="229" width="0.9" height="15.0" fill="rgb(250,208,49)" rx="2" ry="2" />
+<text  x="163.58" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::AllocatedData::~AllocatedData (147,616,342 cycles, 0.03%)</title><rect x="575.7" y="373" width="0.5" height="15.0" fill="rgb(213,37,9)" rx="2" ry="2" />
+<text  x="578.69" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataSegment::SizeInBytes (645,162,296 cycles, 0.15%)</title><rect x="138.0" y="277" width="2.0" height="15.0" fill="rgb(229,110,26)" rx="2" ry="2" />
+<text  x="140.96" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::GetRowPointer (540,884,697 cycles, 0.12%)</title><rect x="130.4" y="245" width="1.7" height="15.0" fill="rgb(251,212,50)" rx="2" ry="2" />
+<text  x="133.41" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::GetSizeInBytes (117,489,204 cycles, 0.03%)</title><rect x="1233.7" y="149" width="0.3" height="15.0" fill="rgb(220,73,17)" rx="2" ry="2" />
+<text  x="1236.66" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataSegment::Unpin (241,382,130 cycles, 0.06%)</title><rect x="874.7" y="389" width="0.8" height="15.0" fill="rgb(246,192,45)" rx="2" ry="2" />
+<text  x="877.71" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::BuildFastPath (3,382,845,429 cycles, 0.78%)</title><rect x="248.7" y="357" width="10.7" height="15.0" fill="rgb(248,199,47)" rx="2" ry="2" />
+<text  x="251.68" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorBuffer::CreateStandardVector (148,100,556 cycles, 0.03%)</title><rect x="160.0" y="197" width="0.4" height="15.0" fill="rgb(235,142,33)" rx="2" ry="2" />
+<text  x="162.97" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (7,034,876,912 cycles, 1.62%)</title><rect x="1174.4" y="389" width="22.4" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1177.42" y="399.5" >d..</text>
+</g>
+<g >
+<title>duckdb::VectorOperations::AddInPlace (193,437,780 cycles, 0.04%)</title><rect x="1359.1" y="197" width="0.6" height="15.0" fill="rgb(228,107,25)" rx="2" ry="2" />
+<text  x="1362.06" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::ScanStructure::Next (1,347,098,927 cycles, 0.31%)</title><rect x="1293.3" y="229" width="4.3" height="15.0" fill="rgb(206,4,1)" rx="2" ry="2" />
+<text  x="1296.33" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::ClientContext::CompleteInternal (50,858,101,220 cycles, 11.71%)</title><rect x="1212.2" y="405" width="161.6" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="1215.24" y="415.5" >duckdb::ClientContex..</text>
+</g>
+<g >
+<title>duckdb_je_free_default (542,631,811 cycles, 0.12%)</title><rect x="1128.5" y="245" width="1.7" height="15.0" fill="rgb(236,145,34)" rx="2" ry="2" />
+<text  x="1131.45" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::GetRowPointer (115,859,079 cycles, 0.03%)</title><rect x="1229.0" y="37" width="0.4" height="15.0" fill="rgb(251,212,50)" rx="2" ry="2" />
+<text  x="1232.00" y="47.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (248,513,884 cycles, 0.06%)</title><rect x="185.3" y="357" width="0.8" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="188.29" y="367.5" ></text>
+</g>
+<g >
+<title>void duckdb::AggregateFunction::StateCombine&lt;duckdb::(anonymous namespace)::FirstState&lt;long&gt;, duckdb::(anonymous namespace)::FirstFunction&lt;false, true&gt; &gt; (1,000,880,418 cycles, 0.23%)</title><rect x="1104.1" y="405" width="3.1" height="15.0" fill="rgb(221,76,18)" rx="2" ry="2" />
+<text  x="1107.06" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::InitializeChunkState (231,801,673 cycles, 0.05%)</title><rect x="183.5" y="293" width="0.7" height="15.0" fill="rgb(230,118,28)" rx="2" ry="2" />
+<text  x="186.48" y="303.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::ScanAtIndex (8,642,789,079 cycles, 1.99%)</title><rect x="1169.3" y="421" width="27.5" height="15.0" fill="rgb(209,18,4)" rx="2" ry="2" />
+<text  x="1172.31" y="431.5" >d..</text>
+</g>
+<g >
+<title>duckdb::VectorOperations::AddInPlace (227,761,771 cycles, 0.05%)</title><rect x="281.0" y="437" width="0.7" height="15.0" fill="rgb(228,107,25)" rx="2" ry="2" />
+<text  x="283.95" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::GetBlockAllocationSize (291,640,341 cycles, 0.07%)</title><rect x="282.0" y="421" width="0.9" height="15.0" fill="rgb(247,194,46)" rx="2" ry="2" />
+<text  x="284.99" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::BlockMemory::Unload (107,957,746 cycles, 0.02%)</title><rect x="183.9" y="197" width="0.3" height="15.0" fill="rgb(245,185,44)" rx="2" ry="2" />
+<text  x="186.87" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::FileBuffer::ReallocBuffer (445,044,448 cycles, 0.10%)</title><rect x="1040.7" y="229" width="1.4" height="15.0" fill="rgb(234,134,32)" rx="2" ry="2" />
+<text  x="1043.72" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::InitializeValidityMask (944,550,553 cycles, 0.22%)</title><rect x="1217.1" y="85" width="3.0" height="15.0" fill="rgb(249,206,49)" rx="2" ry="2" />
+<text  x="1220.13" y="95.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorOperations::AddInPlace (116,813,744 cycles, 0.03%)</title><rect x="162.0" y="341" width="0.3" height="15.0" fill="rgb(228,107,25)" rx="2" ry="2" />
+<text  x="164.97" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorOperations::AddInPlace (136,464,805 cycles, 0.03%)</title><rect x="161.5" y="325" width="0.5" height="15.0" fill="rgb(228,107,25)" rx="2" ry="2" />
+<text  x="164.54" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::RegisterMemory (252,346,061 cycles, 0.06%)</title><rect x="247.8" y="293" width="0.8" height="15.0" fill="rgb(225,92,22)" rx="2" ry="2" />
+<text  x="250.83" y="303.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (79,910,607,446 cycles, 18.39%)</title><rect x="610.9" y="421" width="253.8" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="613.90" y="431.5" >duckdb::ExpressionExecutor::Execute</text>
+</g>
+<g >
+<title>duckdb::DataChunk::Hash (241,886,827 cycles, 0.06%)</title><rect x="1214.7" y="133" width="0.8" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="1217.71" y="143.5" ></text>
+</g>
+<g >
+<title>[unknown] (97,846,113 cycles, 0.02%)</title><rect x="1211.9" y="597" width="0.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1214.86" y="607.5" ></text>
+</g>
+<g >
+<title>duckdb::ConstantVector::Reference (103,928,661 cycles, 0.02%)</title><rect x="300.7" y="437" width="0.3" height="15.0" fill="rgb(228,109,26)" rx="2" ry="2" />
+<text  x="303.71" y="447.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;long&gt; (9,021,875,986 cycles, 2.08%)</title><rect x="577.3" y="373" width="28.7" height="15.0" fill="rgb(209,20,4)" rx="2" ry="2" />
+<text  x="580.35" y="383.5" >vo..</text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildPartitionSel&lt;true&gt; (3,892,370,790 cycles, 0.90%)</title><rect x="263.6" y="405" width="12.4" height="15.0" fill="rgb(232,127,30)" rx="2" ry="2" />
+<text  x="266.64" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (136,026,049 cycles, 0.03%)</title><rect x="1208.2" y="613" width="0.4" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="1211.17" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::AppendUnified (1,058,809,125 cycles, 0.24%)</title><rect x="295.8" y="453" width="3.4" height="15.0" fill="rgb(228,108,26)" rx="2" ry="2" />
+<text  x="298.82" y="463.5" ></text>
+</g>
+<g >
+<title>[unknown] (280,809,323 cycles, 0.06%)</title><rect x="1387.3" y="613" width="0.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1390.34" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Build (274,757,707 cycles, 0.06%)</title><rect x="179.0" y="293" width="0.8" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="181.97" y="303.5" ></text>
+</g>
+<g >
+<title>duckdb::BufferHandle::Destroy (241,382,130 cycles, 0.06%)</title><rect x="874.7" y="357" width="0.8" height="15.0" fill="rgb(246,192,46)" rx="2" ry="2" />
+<text  x="877.71" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::CrossProductExecutor::NextValue (543,810,090 cycles, 0.13%)</title><rect x="301.0" y="437" width="1.8" height="15.0" fill="rgb(229,114,27)" rx="2" ry="2" />
+<text  x="304.04" y="447.5" ></text>
+</g>
+<g >
+<title>[unknown] (101,179,988 cycles, 0.02%)</title><rect x="1384.3" y="613" width="0.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1387.29" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalHashJoin::ExecuteInternal (96,072,439,568 cycles, 22.11%)</title><rect x="302.9" y="453" width="305.1" height="15.0" fill="rgb(231,123,29)" rx="2" ry="2" />
+<text  x="305.88" y="463.5" >duckdb::PhysicalHashJoin::ExecuteInternal</text>
+</g>
+<g >
+<title>duckdb_je_pa_alloc (245,928,606 cycles, 0.06%)</title><rect x="1041.2" y="149" width="0.8" height="15.0" fill="rgb(245,184,44)" rx="2" ry="2" />
+<text  x="1044.19" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::RowOperations::UpdateStates (164,428,188 cycles, 0.04%)</title><rect x="1232.9" y="117" width="0.6" height="15.0" fill="rgb(236,144,34)" rx="2" ry="2" />
+<text  x="1235.95" y="127.5" ></text>
+</g>
+<g >
+<title>std::_Sp_counted_base&lt; (179,301,114 cycles, 0.04%)</title><rect x="575.6" y="405" width="0.6" height="15.0" fill="rgb(211,31,7)" rx="2" ry="2" />
+<text  x="578.59" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::GetAllocatedSizeInBytes (524,476,858 cycles, 0.12%)</title><rect x="281.7" y="437" width="1.7" height="15.0" fill="rgb(231,122,29)" rx="2" ry="2" />
+<text  x="284.73" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::BufferHandle::Destroy (107,957,746 cycles, 0.02%)</title><rect x="183.9" y="229" width="0.3" height="15.0" fill="rgb(246,192,46)" rx="2" ry="2" />
+<text  x="186.87" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixPartitionedHashTable::Sink (50,459,682,733 cycles, 11.61%)</title><rect x="24.6" y="373" width="160.3" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="27.64" y="383.5" >duckdb::RadixPartiti..</text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::Repartition (474,617,418 cycles, 0.11%)</title><rect x="27.6" y="341" width="1.5" height="15.0" fill="rgb(226,99,23)" rx="2" ry="2" />
+<text  x="30.58" y="351.5" ></text>
+</g>
+<g >
+<title>void duckdb::AggregateFunction::StateInitialize&lt;long, duckdb::(anonymous namespace)::CountStarFunction,  (486,100,080 cycles, 0.11%)</title><rect x="278.4" y="405" width="1.6" height="15.0" fill="rgb(228,106,25)" rx="2" ry="2" />
+<text  x="281.42" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::ConstructManagedBuffer (165,822,459 cycles, 0.04%)</title><rect x="247.9" y="277" width="0.5" height="15.0" fill="rgb(223,85,20)" rx="2" ry="2" />
+<text  x="250.89" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (4,224,446,428 cycles, 0.97%)</title><rect x="70.7" y="293" width="13.4" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="73.70" y="303.5" ></text>
+</g>
+<g >
+<title>duckdb::InitializeValidityMask (7,346,308,583 cycles, 1.69%)</title><rect x="47.4" y="293" width="23.3" height="15.0" fill="rgb(249,206,49)" rx="2" ry="2" />
+<text  x="50.36" y="303.5" >d..</text>
+</g>
+<g >
+<title>duckdb::ClientBufferManager::Allocate (219,189,096 cycles, 0.05%)</title><rect x="110.1" y="229" width="0.7" height="15.0" fill="rgb(227,103,24)" rx="2" ry="2" />
+<text  x="113.12" y="239.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;unsigned long&gt; (221,650,429 cycles, 0.05%)</title><rect x="1234.0" y="69" width="0.7" height="15.0" fill="rgb(240,164,39)" rx="2" ry="2" />
+<text  x="1237.04" y="79.5" ></text>
+</g>
+<g >
+<title>pthread_mutex_lock (106,098,894 cycles, 0.02%)</title><rect x="1127.3" y="293" width="0.3" height="15.0" fill="rgb(247,196,46)" rx="2" ry="2" />
+<text  x="1130.28" y="303.5" ></text>
+</g>
+<g >
+<title>unsigned long duckdb::Hash&lt;duckdb::hugeint_t&gt; (254,786,898 cycles, 0.06%)</title><rect x="295.0" y="421" width="0.8" height="15.0" fill="rgb(234,135,32)" rx="2" ry="2" />
+<text  x="298.01" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (160,453,461 cycles, 0.04%)</title><rect x="1252.8" y="181" width="0.5" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1255.78" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::ExecutePushInternal (50,928,024,388 cycles, 11.72%)</title><rect x="24.3" y="405" width="161.8" height="15.0" fill="rgb(208,16,4)" rx="2" ry="2" />
+<text  x="27.31" y="415.5" >duckdb::PipelineExec..</text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::ExecuteExpression (135,545,147 cycles, 0.03%)</title><rect x="864.7" y="437" width="0.5" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="867.73" y="447.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;unsigned int&gt; (133,801,312 cycles, 0.03%)</title><rect x="1366.7" y="149" width="0.5" height="15.0" fill="rgb(243,176,42)" rx="2" ry="2" />
+<text  x="1369.73" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::GetBlockAllocationSize (327,445,944 cycles, 0.08%)</title><rect x="163.5" y="325" width="1.0" height="15.0" fill="rgb(205,4,1)" rx="2" ry="2" />
+<text  x="166.48" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::FileBuffer::~FileBuffer (419,678,779 cycles, 0.10%)</title><rect x="1172.8" y="277" width="1.3" height="15.0" fill="rgb(250,208,49)" rx="2" ry="2" />
+<text  x="1175.81" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::AddChunk (41,921,787,213 cycles, 9.65%)</title><rect x="29.2" y="357" width="133.1" height="15.0" fill="rgb(247,193,46)" rx="2" ry="2" />
+<text  x="32.18" y="367.5" >duckdb::GroupedA..</text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandlesInternal (806,965,184 cycles, 0.19%)</title><rect x="1127.7" y="357" width="2.5" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="1130.67" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::CollectionScanState::PrepareScanIO (131,327,940 cycles, 0.03%)</title><rect x="1197.3" y="453" width="0.5" height="15.0" fill="rgb(244,181,43)" rx="2" ry="2" />
+<text  x="1200.34" y="463.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::Append (409,765,522 cycles, 0.09%)</title><rect x="1252.8" y="213" width="1.3" height="15.0" fill="rgb(252,217,51)" rx="2" ry="2" />
+<text  x="1255.78" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorOperations::Hash (284,916,953 cycles, 0.07%)</title><rect x="1291.9" y="197" width="0.9" height="15.0" fill="rgb(248,202,48)" rx="2" ry="2" />
+<text  x="1294.87" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::Hash (2,860,161,947 cycles, 0.66%)</title><rect x="565.7" y="421" width="9.1" height="15.0" fill="rgb(254,225,53)" rx="2" ry="2" />
+<text  x="568.74" y="431.5" ></text>
+</g>
+<g >
+<title>operator new (122,877,962 cycles, 0.03%)</title><rect x="1044.4" y="309" width="0.4" height="15.0" fill="rgb(216,51,12)" rx="2" ry="2" />
+<text  x="1047.36" y="319.5" ></text>
+</g>
+<g >
+<title>[libc.so.6] (376,400,235,002 cycles, 86.64%)</title><rect x="10.2" y="613" width="1195.6" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="13.19" y="623.5" >[libc.so.6]</text>
+</g>
+<g >
+<title>duckdb_je_free_default (384,753,861 cycles, 0.09%)</title><rect x="1172.9" y="261" width="1.2" height="15.0" fill="rgb(236,145,34)" rx="2" ry="2" />
+<text  x="1175.92" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::BufferHandle::~BufferHandle (107,957,746 cycles, 0.02%)</title><rect x="183.9" y="245" width="0.3" height="15.0" fill="rgb(214,45,10)" rx="2" ry="2" />
+<text  x="186.87" y="255.5" ></text>
+</g>
+<g >
+<title>void duckdb::VariadicExecutor::Execute&lt;int, long, long, long, duckdb::CreateCsrEdgeFunction (8,476,883,434 cycles, 1.95%)</title><rect x="1298.2" y="181" width="26.9" height="15.0" fill="rgb(205,4,1)" rx="2" ry="2" />
+<text  x="1301.18" y="191.5" >v..</text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;unsigned int&gt; (119,878,657 cycles, 0.03%)</title><rect x="1371.5" y="165" width="0.4" height="15.0" fill="rgb(243,176,42)" rx="2" ry="2" />
+<text  x="1374.52" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Abandon (2,758,743,960 cycles, 0.63%)</title><rect x="865.8" y="437" width="8.8" height="15.0" fill="rgb(207,11,2)" rx="2" ry="2" />
+<text  x="868.83" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::CopyRows (334,735,200 cycles, 0.08%)</title><rect x="1234.7" y="101" width="1.1" height="15.0" fill="rgb(233,131,31)" rx="2" ry="2" />
+<text  x="1237.74" y="111.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;unsigned long&gt; (1,658,981,474 cycles, 0.38%)</title><rect x="78.8" y="277" width="5.3" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="81.85" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::HyperLogLogP&lt;8ul&gt;::Update (161,040,766 cycles, 0.04%)</title><rect x="1216.4" y="117" width="0.5" height="15.0" fill="rgb(230,116,27)" rx="2" ry="2" />
+<text  x="1219.43" y="127.5" ></text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildBufferSpace&lt;true&gt; (2,643,602,907 cycles, 0.61%)</title><rect x="1222.1" y="101" width="8.4" height="15.0" fill="rgb(214,43,10)" rx="2" ry="2" />
+<text  x="1225.07" y="111.5" ></text>
+</g>
+<g >
+<title>duckdb::CopyVectorBuffer (176,307,121 cycles, 0.04%)</title><rect x="1367.8" y="181" width="0.6" height="15.0" fill="rgb(208,15,3)" rx="2" ry="2" />
+<text  x="1370.80" y="191.5" ></text>
+</g>
+<g >
+<title>void duckdb::(anonymous namespace)::TemplatedLoopCombineHash&lt;false, long, false&gt; (135,971,025 cycles, 0.03%)</title><rect x="1215.0" y="117" width="0.5" height="15.0" fill="rgb(222,78,18)" rx="2" ry="2" />
+<text  x="1218.05" y="127.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorOperations::Hash (105,915,802 cycles, 0.02%)</title><rect x="1214.7" y="117" width="0.3" height="15.0" fill="rgb(248,202,48)" rx="2" ry="2" />
+<text  x="1217.71" y="127.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scan (11,793,011,551 cycles, 2.71%)</title><rect x="1121.9" y="421" width="37.5" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="1124.94" y="431.5" >duc..</text>
+</g>
+<g >
+<title>duckdb::ClientBufferManager::Pin (121,332,988 cycles, 0.03%)</title><rect x="1171.9" y="341" width="0.4" height="15.0" fill="rgb(222,78,18)" rx="2" ry="2" />
+<text  x="1174.93" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::AddChunk (28,857,881,615 cycles, 6.64%)</title><rect x="190.0" y="453" width="91.7" height="15.0" fill="rgb(247,193,46)" rx="2" ry="2" />
+<text  x="193.01" y="463.5" >duckdb::Gr..</text>
+</g>
+<g >
+<title>duckdb::VectorOperations::AddInPlace (382,165,440 cycles, 0.09%)</title><rect x="1162.1" y="421" width="1.2" height="15.0" fill="rgb(228,107,25)" rx="2" ry="2" />
+<text  x="1165.06" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::RowMatcher::Match (24,831,586,589 cycles, 5.72%)</title><rect x="484.2" y="405" width="78.9" height="15.0" fill="rgb(229,112,26)" rx="2" ry="2" />
+<text  x="487.20" y="415.5" >duckdb::R..</text>
+</g>
+<g >
+<title>void duckdb::ScalarExecutor::ExecuteFlat&lt;false, 0ul, int, duckdb::VariadicLambdaAdapter&lt;int, duckdb::CreateCsrEdgeFunction (57,870,246,866 cycles, 13.32%)</title><rect x="617.9" y="373" width="183.8" height="15.0" fill="rgb(228,109,26)" rx="2" ry="2" />
+<text  x="620.92" y="383.5" >void duckdb::ScalarExec..</text>
+</g>
+<g >
+<title>bool duckdb::VectorCastHelpers::TryCastLoop&lt;unsigned long, duckdb::hugeint_t, duckdb::NumericTryCast&gt; (2,426,180,660 cycles, 0.56%)</title><rect x="303.8" y="373" width="7.7" height="15.0" fill="rgb(217,57,13)" rx="2" ry="2" />
+<text  x="306.80" y="383.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;unsigned int&gt; (790,126,872 cycles, 0.18%)</title><rect x="1156.8" y="357" width="2.5" height="15.0" fill="rgb(243,176,42)" rx="2" ry="2" />
+<text  x="1159.84" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::HyperLogLogP&lt;8ul&gt;::Update (1,155,064,979 cycles, 0.27%)</title><rect x="43.4" y="325" width="3.6" height="15.0" fill="rgb(230,116,27)" rx="2" ry="2" />
+<text  x="46.35" y="335.5" ></text>
+</g>
+<g >
+<title>[libc.so.6] (855,349,029 cycles, 0.20%)</title><rect x="287.5" y="389" width="2.7" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="290.53" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::AppendUnified (209,477,060 cycles, 0.05%)</title><rect x="1351.0" y="181" width="0.6" height="15.0" fill="rgb(247,195,46)" rx="2" ry="2" />
+<text  x="1353.97" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::CastFunction (2,441,440,877 cycles, 0.56%)</title><rect x="303.7" y="389" width="7.8" height="15.0" fill="rgb(237,149,35)" rx="2" ry="2" />
+<text  x="306.75" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::BlockMemory::Unload (596,351,964 cycles, 0.14%)</title><rect x="1128.3" y="293" width="1.9" height="15.0" fill="rgb(245,185,44)" rx="2" ry="2" />
+<text  x="1131.28" y="303.5" ></text>
+</g>
+<g >
+<title>duckdb::ClientContext::Query (50,871,164,068 cycles, 11.71%)</title><rect x="1212.2" y="437" width="161.6" height="15.0" fill="rgb(245,187,44)" rx="2" ry="2" />
+<text  x="1215.24" y="447.5" >duckdb::ClientContex..</text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;unsigned long&gt; (288,294,980 cycles, 0.07%)</title><rect x="1355.4" y="149" width="0.9" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="1358.41" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::Build (217,932,024 cycles, 0.05%)</title><rect x="1254.3" y="261" width="0.7" height="15.0" fill="rgb(206,6,1)" rx="2" ry="2" />
+<text  x="1257.31" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::PinRowBlock (121,332,988 cycles, 0.03%)</title><rect x="1171.9" y="357" width="0.4" height="15.0" fill="rgb(245,184,44)" rx="2" ry="2" />
+<text  x="1174.93" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::Build (209,477,060 cycles, 0.05%)</title><rect x="1351.0" y="149" width="0.6" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="1353.97" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataChunkIterator::Next (98,082,436 cycles, 0.02%)</title><rect x="293.5" y="421" width="0.3" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="296.52" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::PushExternal (7,281,141,807 cycles, 1.68%)</title><rect x="1214.1" y="229" width="23.1" height="15.0" fill="rgb(240,162,38)" rx="2" ry="2" />
+<text  x="1217.09" y="239.5" >d..</text>
+</g>
+<g >
+<title>duckdb::FlattenVectorBuffer (301,265,727 cycles, 0.07%)</title><rect x="177.3" y="245" width="1.0" height="15.0" fill="rgb(225,92,22)" rx="2" ry="2" />
+<text  x="180.31" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::Build (274,757,707 cycles, 0.06%)</title><rect x="179.0" y="277" width="0.8" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="181.97" y="287.5" ></text>
+</g>
+<g >
+<title>void duckdb::AggregateFunction::StateFinalize&lt;duckdb::(anonymous namespace)::FirstState&lt;long&gt;, long, duckdb::(anonymous namespace)::FirstFunction&lt;false, true&gt; &gt; (652,218,471 cycles, 0.15%)</title><rect x="1167.0" y="421" width="2.0" height="15.0" fill="rgb(234,134,32)" rx="2" ry="2" />
+<text  x="1169.95" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb_shell::ShellState::~ShellState (112,600,144 cycles, 0.03%)</title><rect x="1374.1" y="565" width="0.3" height="15.0" fill="rgb(223,86,20)" rx="2" ry="2" />
+<text  x="1377.08" y="575.5" ></text>
+</g>
+<g >
+<title>[unknown] (178,351,029 cycles, 0.04%)</title><rect x="863.5" y="325" width="0.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="866.55" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (1,724,638,582 cycles, 0.40%)</title><rect x="164.7" y="293" width="5.4" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="167.66" y="303.5" ></text>
+</g>
+<g >
+<title>duckdb::UngroupedAggregateExecuteState::Sink (106,985,244 cycles, 0.02%)</title><rect x="299.6" y="469" width="0.4" height="15.0" fill="rgb(213,37,8)" rx="2" ry="2" />
+<text  x="302.62" y="479.5" ></text>
+</g>
+<g >
+<title>bool duckdb::VectorCastHelpers::TryCastLoop&lt;long, duckdb::hugeint_t, duckdb::NumericTryCast&gt; (136,245,672 cycles, 0.03%)</title><rect x="294.3" y="405" width="0.4" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="297.31" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::UpdateAggregates (231,133,425 cycles, 0.05%)</title><rect x="280.2" y="437" width="0.8" height="15.0" fill="rgb(248,198,47)" rx="2" ry="2" />
+<text  x="283.22" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorOperations::AddInPlace (1,592,398,105 cycles, 0.37%)</title><rect x="1099.0" y="405" width="5.1" height="15.0" fill="rgb(228,107,25)" rx="2" ry="2" />
+<text  x="1102.00" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandles (99,944,487 cycles, 0.02%)</title><rect x="1249.9" y="149" width="0.3" height="15.0" fill="rgb(254,227,54)" rx="2" ry="2" />
+<text  x="1252.90" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::FetchFromSource (15,059,223,222 cycles, 3.47%)</title><rect x="1325.6" y="293" width="47.8" height="15.0" fill="rgb(209,19,4)" rx="2" ry="2" />
+<text  x="1328.60" y="303.5" >duck..</text>
+</g>
+<g >
+<title>duckdb::RowOperations::InitializeStates (1,408,988,222 cycles, 0.32%)</title><rect x="153.4" y="325" width="4.5" height="15.0" fill="rgb(252,217,52)" rx="2" ry="2" />
+<text  x="156.41" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::SingleFileBlockManager::CheckChecksum (107,759,474 cycles, 0.02%)</title><rect x="1199.4" y="309" width="0.3" height="15.0" fill="rgb(216,52,12)" rx="2" ry="2" />
+<text  x="1202.38" y="319.5" ></text>
+</g>
+<g >
+<title>std::_Sp_counted_base&lt; (112,600,144 cycles, 0.03%)</title><rect x="1374.1" y="533" width="0.3" height="15.0" fill="rgb(211,31,7)" rx="2" ry="2" />
+<text  x="1377.08" y="543.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorOperations::Copy (163,316,678 cycles, 0.04%)</title><rect x="1291.3" y="197" width="0.6" height="15.0" fill="rgb(250,208,49)" rx="2" ry="2" />
+<text  x="1294.35" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::RowGroup::CollectScanIOTasks (114,440,663 cycles, 0.03%)</title><rect x="1197.3" y="437" width="0.4" height="15.0" fill="rgb(218,63,15)" rx="2" ry="2" />
+<text  x="1200.34" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::FlatVector::SetData (171,989,573 cycles, 0.04%)</title><rect x="301.5" y="357" width="0.6" height="15.0" fill="rgb(247,194,46)" rx="2" ry="2" />
+<text  x="304.53" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (122,883,075 cycles, 0.03%)</title><rect x="1374.7" y="629" width="0.4" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="1377.68" y="639.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::ScanAtIndex (11,615,852,823 cycles, 2.67%)</title><rect x="1122.5" y="405" width="36.9" height="15.0" fill="rgb(209,18,4)" rx="2" ry="2" />
+<text  x="1125.51" y="415.5" >duc..</text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (256,686,259 cycles, 0.06%)</title><rect x="1361.3" y="213" width="0.8" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1364.26" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::GroupedAggregateHashTable (233,875,068 cycles, 0.05%)</title><rect x="1160.4" y="421" width="0.7" height="15.0" fill="rgb(239,157,37)" rx="2" ry="2" />
+<text  x="1163.37" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::InitializeValidityMask (4,514,919,377 cycles, 1.04%)</title><rect x="1044.9" y="373" width="14.3" height="15.0" fill="rgb(249,206,49)" rx="2" ry="2" />
+<text  x="1047.87" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorOperations::Hash (2,860,161,947 cycles, 0.66%)</title><rect x="565.7" y="405" width="9.1" height="15.0" fill="rgb(248,202,48)" rx="2" ry="2" />
+<text  x="568.74" y="415.5" ></text>
+</g>
+<g >
+<title>pac_dalloc_impl (222,382,737 cycles, 0.05%)</title><rect x="1129.5" y="213" width="0.7" height="15.0" fill="rgb(218,61,14)" rx="2" ry="2" />
+<text  x="1132.47" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Repartition (911,478,254 cycles, 0.21%)</title><rect x="1234.0" y="149" width="2.9" height="15.0" fill="rgb(219,67,16)" rx="2" ry="2" />
+<text  x="1237.04" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::Build (11,716,970,720 cycles, 2.70%)</title><rect x="100.7" y="277" width="37.3" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="103.74" y="287.5" >duc..</text>
+</g>
+<g >
+<title>_start (51,061,788,473 cycles, 11.75%)</title><rect x="1212.2" y="629" width="162.2" height="15.0" fill="rgb(245,185,44)" rx="2" ry="2" />
+<text  x="1215.24" y="639.5" >_start</text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (565,058,451 cycles, 0.13%)</title><rect x="1220.1" y="85" width="1.8" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="1223.13" y="95.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::Unpin (631,838,222 cycles, 0.15%)</title><rect x="1128.2" y="309" width="2.0" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="1131.17" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::CastFunction (300,675,772 cycles, 0.07%)</title><rect x="1255.5" y="181" width="0.9" height="15.0" fill="rgb(237,149,35)" rx="2" ry="2" />
+<text  x="1258.48" y="191.5" ></text>
+</g>
+<g >
+<title>[unknown] (114,916,674 cycles, 0.03%)</title><rect x="176.8" y="277" width="0.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="179.76" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (300,675,772 cycles, 0.07%)</title><rect x="1255.5" y="213" width="0.9" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="1258.48" y="223.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;unsigned int&gt; (663,262,960 cycles, 0.15%)</title><rect x="1194.7" y="373" width="2.1" height="15.0" fill="rgb(243,176,42)" rx="2" ry="2" />
+<text  x="1197.66" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardVectorBuffer::GetData (1,233,596,378 cycles, 0.28%)</title><rect x="1277.1" y="181" width="4.0" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="1280.15" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::BuildChunkPart (402,588,448 cycles, 0.09%)</title><rect x="247.4" y="357" width="1.3" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="250.40" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::Vector::~Vector (315,513,477 cycles, 0.07%)</title><rect x="575.2" y="421" width="1.0" height="15.0" fill="rgb(238,154,36)" rx="2" ry="2" />
+<text  x="578.15" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::Repartition (589,934,464 cycles, 0.14%)</title><rect x="188.1" y="437" width="1.9" height="15.0" fill="rgb(226,99,23)" rx="2" ry="2" />
+<text  x="191.08" y="447.5" ></text>
+</g>
+<g >
+<title>std::_Function_handler&lt;void  (18,438,899,104 cycles, 4.24%)</title><rect x="805.5" y="341" width="58.6" height="15.0" fill="rgb(245,187,44)" rx="2" ry="2" />
+<text  x="808.54" y="351.5" >std::_..</text>
+</g>
+<g >
+<title>void duckdb::Store&lt;unsigned long&gt; (150,491,239 cycles, 0.03%)</title><rect x="1355.8" y="133" width="0.5" height="15.0" fill="rgb(253,222,53)" rx="2" ry="2" />
+<text  x="1358.84" y="143.5" ></text>
+</g>
+<g >
+<title>duckdb::DictionaryBuffer::Flatten (143,606,205 cycles, 0.03%)</title><rect x="290.3" y="389" width="0.5" height="15.0" fill="rgb(219,65,15)" rx="2" ry="2" />
+<text  x="293.30" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandlesInternal (107,957,746 cycles, 0.02%)</title><rect x="183.9" y="261" width="0.3" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="186.87" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::ConstructManagedBuffer (462,264,426 cycles, 0.11%)</title><rect x="1040.7" y="261" width="1.5" height="15.0" fill="rgb(223,85,20)" rx="2" ry="2" />
+<text  x="1043.72" y="271.5" ></text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildBufferSpace&lt;true&gt; (16,950,003,395 cycles, 3.90%)</title><rect x="86.4" y="309" width="53.8" height="15.0" fill="rgb(214,43,10)" rx="2" ry="2" />
+<text  x="89.40" y="319.5" >void ..</text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::BuildChunkPart (116,891,022 cycles, 0.03%)</title><rect x="179.0" y="261" width="0.3" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="181.97" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixPartitionedHashTable::Sink (7,175,320,001 cycles, 1.65%)</title><rect x="1214.2" y="165" width="22.8" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="1217.19" y="175.5" >d..</text>
+</g>
+<g >
+<title>duckdb::AddPointerToCompare (1,055,266,502 cycles, 0.24%)</title><rect x="1379.9" y="613" width="3.3" height="15.0" fill="rgb(227,101,24)" rx="2" ry="2" />
+<text  x="1382.87" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb_je_large_dalloc (495,363,400 cycles, 0.11%)</title><rect x="1128.6" y="229" width="1.6" height="15.0" fill="rgb(220,72,17)" rx="2" ry="2" />
+<text  x="1131.60" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::CopyVectorBuffer (1,108,554,113 cycles, 0.26%)</title><rect x="1163.4" y="389" width="3.5" height="15.0" fill="rgb(208,15,3)" rx="2" ry="2" />
+<text  x="1166.38" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandles (726,082,608 cycles, 0.17%)</title><rect x="259.7" y="357" width="2.3" height="15.0" fill="rgb(254,227,54)" rx="2" ry="2" />
+<text  x="262.70" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::PinRowBlock (376,296,806 cycles, 0.09%)</title><rect x="1126.5" y="341" width="1.2" height="15.0" fill="rgb(245,184,44)" rx="2" ry="2" />
+<text  x="1129.47" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::AppendUnified (192,316,693 cycles, 0.04%)</title><rect x="1254.4" y="245" width="0.6" height="15.0" fill="rgb(228,108,26)" rx="2" ry="2" />
+<text  x="1257.39" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::InitializeChunkState (1,436,659,568 cycles, 0.33%)</title><rect x="1169.7" y="405" width="4.6" height="15.0" fill="rgb(230,118,28)" rx="2" ry="2" />
+<text  x="1172.75" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::AllocatedData::Reset (147,616,342 cycles, 0.03%)</title><rect x="575.7" y="357" width="0.5" height="15.0" fill="rgb(238,153,36)" rx="2" ry="2" />
+<text  x="578.69" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::InitializeChunkState (112,482,827 cycles, 0.03%)</title><rect x="188.8" y="405" width="0.3" height="15.0" fill="rgb(239,158,38)" rx="2" ry="2" />
+<text  x="191.77" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::RowGroup::ProcessPreparedScan (326,952,481 cycles, 0.08%)</title><rect x="1372.3" y="229" width="1.0" height="15.0" fill="rgb(244,182,43)" rx="2" ry="2" />
+<text  x="1375.26" y="239.5" ></text>
+</g>
+<g >
+<title>void duckdb::Store&lt;unsigned long&gt; (221,863,278 cycles, 0.05%)</title><rect x="1221.2" y="53" width="0.7" height="15.0" fill="rgb(253,222,53)" rx="2" ry="2" />
+<text  x="1224.22" y="63.5" ></text>
+</g>
+<g >
+<title>duckdb::RowGroup::InitializeScanWithOffset (127,420,736 cycles, 0.03%)</title><rect x="1204.4" y="421" width="0.4" height="15.0" fill="rgb(217,59,14)" rx="2" ry="2" />
+<text  x="1207.37" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::RowGroup::RegisterScanIO (114,440,663 cycles, 0.03%)</title><rect x="1197.3" y="421" width="0.4" height="15.0" fill="rgb(244,182,43)" rx="2" ry="2" />
+<text  x="1200.34" y="431.5" ></text>
+</g>
+<g >
+<title>[unknown] (141,807,514 cycles, 0.03%)</title><rect x="1210.3" y="597" width="0.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1213.34" y="607.5" ></text>
+</g>
+<g >
+<title>malloc (122,877,962 cycles, 0.03%)</title><rect x="1044.4" y="293" width="0.4" height="15.0" fill="rgb(230,119,28)" rx="2" ry="2" />
+<text  x="1047.36" y="303.5" ></text>
+</g>
+<g >
+<title>duckdb::FileBuffer::ResizeInternal (116,140,657 cycles, 0.03%)</title><rect x="110.2" y="165" width="0.4" height="15.0" fill="rgb(234,136,32)" rx="2" ry="2" />
+<text  x="113.21" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandlesInternal (132,478,276 cycles, 0.03%)</title><rect x="1229.5" y="37" width="0.4" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="1232.46" y="47.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::ScanStructure::ResolvePredicates (106,088,289 cycles, 0.02%)</title><rect x="607.6" y="389" width="0.3" height="15.0" fill="rgb(241,168,40)" rx="2" ry="2" />
+<text  x="610.56" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::Build (1,608,058,539 cycles, 0.37%)</title><rect x="1039.6" y="357" width="5.2" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="1042.65" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixPartitionedHashTable::Sink (34,006,848,006 cycles, 7.83%)</title><rect x="186.3" y="469" width="108.0" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="189.29" y="479.5" >duckdb::Radix..</text>
+</g>
+<g >
+<title>[unknown] (122,883,075 cycles, 0.03%)</title><rect x="1374.7" y="581" width="0.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1377.68" y="591.5" ></text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildPartitionSel&lt;true&gt; (203,049,550 cycles, 0.05%)</title><rect x="298.5" y="437" width="0.7" height="15.0" fill="rgb(232,127,30)" rx="2" ry="2" />
+<text  x="301.54" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::RowOperations::InitializeStates (164,770,759 cycles, 0.04%)</title><rect x="1358.5" y="197" width="0.6" height="15.0" fill="rgb(252,217,52)" rx="2" ry="2" />
+<text  x="1361.54" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (9,150,232,987 cycles, 2.11%)</title><rect x="1130.3" y="389" width="29.1" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1133.34" y="399.5" >du..</text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::Pin (121,332,988 cycles, 0.03%)</title><rect x="1171.9" y="325" width="0.4" height="15.0" fill="rgb(215,48,11)" rx="2" ry="2" />
+<text  x="1174.93" y="335.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;unsigned long&gt; (459,685,655 cycles, 0.11%)</title><rect x="1243.7" y="165" width="1.4" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="1246.66" y="175.5" ></text>
+</g>
+<g >
+<title>[libc.so.6] (51,061,788,473 cycles, 11.75%)</title><rect x="1212.2" y="597" width="162.2" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="1215.24" y="607.5" >[libc.so.6]</text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildBufferSpace&lt;true&gt; (1,587,120,553 cycles, 0.37%)</title><rect x="1245.3" y="197" width="5.1" height="15.0" fill="rgb(214,43,10)" rx="2" ry="2" />
+<text  x="1248.34" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::Finalize (3,640,079,911 cycles, 0.84%)</title><rect x="10.4" y="517" width="11.6" height="15.0" fill="rgb(226,97,23)" rx="2" ry="2" />
+<text  x="13.39" y="527.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::Append (3,119,071,267 cycles, 0.72%)</title><rect x="283.5" y="421" width="9.9" height="15.0" fill="rgb(252,217,51)" rx="2" ry="2" />
+<text  x="286.50" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::DictionaryBuffer::Flatten (301,265,727 cycles, 0.07%)</title><rect x="177.3" y="293" width="1.0" height="15.0" fill="rgb(219,65,15)" rx="2" ry="2" />
+<text  x="180.31" y="303.5" ></text>
+</g>
+<g >
+<title>duckdb::CrossProductExecutor::Execute (718,890,003 cycles, 0.17%)</title><rect x="300.6" y="453" width="2.3" height="15.0" fill="rgb(228,106,25)" rx="2" ry="2" />
+<text  x="303.59" y="463.5" ></text>
+</g>
+<g >
+<title>duckdb::InitializeValidityMask (4,787,194,819 cycles, 1.10%)</title><rect x="203.7" y="389" width="15.3" height="15.0" fill="rgb(249,206,49)" rx="2" ry="2" />
+<text  x="206.75" y="399.5" ></text>
+</g>
+<g >
+<title>[unknown] (107,988,447 cycles, 0.02%)</title><rect x="448.2" y="405" width="0.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="451.22" y="415.5" ></text>
+</g>
+<g >
+<title>void duckdb::AggregateFunction::StateCombine&lt;long, duckdb::(anonymous namespace)::CountStarFunction&gt; (396,991,174 cycles, 0.09%)</title><rect x="1360.0" y="197" width="1.3" height="15.0" fill="rgb(221,75,18)" rx="2" ry="2" />
+<text  x="1363.00" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::InitializeValidityMask (826,819,719 cycles, 0.19%)</title><rect x="1240.0" y="181" width="2.6" height="15.0" fill="rgb(249,206,49)" rx="2" ry="2" />
+<text  x="1243.01" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (2,583,208,413 cycles, 0.59%)</title><rect x="303.6" y="437" width="8.2" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="306.55" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardColumnData::Scan (326,952,481 cycles, 0.08%)</title><rect x="1372.3" y="213" width="1.0" height="15.0" fill="rgb(252,219,52)" rx="2" ry="2" />
+<text  x="1375.26" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::Checksum (239,756,332 cycles, 0.06%)</title><rect x="1198.4" y="277" width="0.8" height="15.0" fill="rgb(211,32,7)" rx="2" ry="2" />
+<text  x="1201.42" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::CastFunction (136,308,999 cycles, 0.03%)</title><rect x="294.3" y="421" width="0.4" height="15.0" fill="rgb(237,149,35)" rx="2" ry="2" />
+<text  x="297.31" y="431.5" ></text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildBufferSpace&lt;true&gt; (204,854,239 cycles, 0.05%)</title><rect x="290.9" y="405" width="0.7" height="15.0" fill="rgb(214,43,10)" rx="2" ry="2" />
+<text  x="293.91" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::GetBlockAllocationSize (284,900,416 cycles, 0.07%)</title><rect x="162.6" y="325" width="0.9" height="15.0" fill="rgb(247,194,46)" rx="2" ry="2" />
+<text  x="165.57" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::Allocator::AllocateData (101,641,888 cycles, 0.02%)</title><rect x="110.3" y="133" width="0.3" height="15.0" fill="rgb(209,22,5)" rx="2" ry="2" />
+<text  x="113.26" y="143.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::AddChunk (4,731,924,227 cycles, 1.09%)</title><rect x="1237.7" y="245" width="15.0" height="15.0" fill="rgb(247,193,46)" rx="2" ry="2" />
+<text  x="1240.69" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb_je_extent_record (178,623,983 cycles, 0.04%)</title><rect x="1173.5" y="213" width="0.6" height="15.0" fill="rgb(206,6,1)" rx="2" ry="2" />
+<text  x="1176.52" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataChunk::AddPart (139,586,260 cycles, 0.03%)</title><rect x="1044.3" y="341" width="0.5" height="15.0" fill="rgb(236,142,34)" rx="2" ry="2" />
+<text  x="1047.31" y="351.5" ></text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildPartitionSel&lt;true&gt; (140,714,943 cycles, 0.03%)</title><rect x="1356.5" y="181" width="0.4" height="15.0" fill="rgb(232,127,30)" rx="2" ry="2" />
+<text  x="1359.49" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorOperations::Copy (194,094,406 cycles, 0.04%)</title><rect x="1367.8" y="213" width="0.6" height="15.0" fill="rgb(250,208,49)" rx="2" ry="2" />
+<text  x="1370.80" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorBuffer::SetVectorSize (177,399,834 cycles, 0.04%)</title><rect x="132.1" y="245" width="0.6" height="15.0" fill="rgb(220,72,17)" rx="2" ry="2" />
+<text  x="135.12" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineTask::ExecuteTask (372,384,738,895 cycles, 85.71%)</title><rect x="22.9" y="533" width="1182.8" height="15.0" fill="rgb(216,50,12)" rx="2" ry="2" />
+<text  x="25.89" y="543.5" >duckdb::PipelineTask::ExecuteTask</text>
+</g>
+<g >
+<title>[libc.so.6] (773,219,685 cycles, 0.18%)</title><rect x="24.7" y="341" width="2.5" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="27.74" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Abandon (150,408,578 cycles, 0.03%)</title><rect x="1214.2" y="149" width="0.5" height="15.0" fill="rgb(207,11,2)" rx="2" ry="2" />
+<text  x="1217.19" y="159.5" ></text>
+</g>
+<g >
+<title>unsigned long duckdb::Hash&lt;duckdb::hugeint_t&gt; (2,832,654,137 cycles, 0.65%)</title><rect x="565.8" y="389" width="9.0" height="15.0" fill="rgb(234,135,32)" rx="2" ry="2" />
+<text  x="568.83" y="399.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;long&gt; (6,304,627,815 cycles, 1.45%)</title><rect x="1174.6" y="373" width="20.1" height="15.0" fill="rgb(209,20,4)" rx="2" ry="2" />
+<text  x="1177.63" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::UpdateAggregates (99,258,380 cycles, 0.02%)</title><rect x="1252.3" y="229" width="0.4" height="15.0" fill="rgb(248,198,47)" rx="2" ry="2" />
+<text  x="1255.35" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::FindOrCreateGroupsInternal (4,430,867,364 cycles, 1.02%)</title><rect x="1238.2" y="229" width="14.1" height="15.0" fill="rgb(247,196,47)" rx="2" ry="2" />
+<text  x="1241.22" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::BlockMemory::Unload (437,949,314 cycles, 0.10%)</title><rect x="1172.8" y="309" width="1.3" height="15.0" fill="rgb(245,185,44)" rx="2" ry="2" />
+<text  x="1175.75" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::ColumnData::ScanVector (1,919,146,202 cycles, 0.44%)</title><rect x="1198.2" y="405" width="6.1" height="15.0" fill="rgb(230,115,27)" rx="2" ry="2" />
+<text  x="1201.22" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::DataChunk::Hash (1,441,588,871 cycles, 0.33%)</title><rect x="190.1" y="437" width="4.5" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="193.06" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalHashAggregate::Sink (34,041,175,999 cycles, 7.84%)</title><rect x="186.2" y="485" width="108.1" height="15.0" fill="rgb(242,170,40)" rx="2" ry="2" />
+<text  x="189.18" y="495.5" >duckdb::Physi..</text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::AddChunk (5,981,095,544 cycles, 1.38%)</title><rect x="1214.7" y="149" width="19.0" height="15.0" fill="rgb(247,193,46)" rx="2" ry="2" />
+<text  x="1217.67" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (937,198,585 cycles, 0.22%)</title><rect x="283.6" y="389" width="2.9" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="286.55" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::Connection::Query (50,871,164,068 cycles, 11.71%)</title><rect x="1212.2" y="453" width="161.6" height="15.0" fill="rgb(235,139,33)" rx="2" ry="2" />
+<text  x="1215.24" y="463.5" >duckdb::Connection::..</text>
+</g>
+<g >
+<title>duckdb::FileBuffer::ResizeInternal (131,978,784 cycles, 0.03%)</title><rect x="247.9" y="261" width="0.5" height="15.0" fill="rgb(234,136,32)" rx="2" ry="2" />
+<text  x="250.94" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::FindOrCreateGroupsInternal (70,195,979,336 cycles, 16.16%)</title><rect x="875.8" y="421" width="223.0" height="15.0" fill="rgb(247,196,47)" rx="2" ry="2" />
+<text  x="878.81" y="431.5" >duckdb::GroupedAggregateHashT..</text>
+</g>
+<g >
+<title>void std::vector&lt;duckdb::unique_ptr&lt;duckdb::TupleDataChunkPart, duckdb::arena_deleter&lt;duckdb::TupleDataChunkPart&gt;, false&gt;, std::allocator&lt;duckdb::unique_ptr&lt;duckdb::TupleDataChunkPart, duckdb::arena_deleter&lt;duckdb::TupleDataChunkPart&gt;, false&gt; &gt; &gt;::_M_realloc_insert&lt;duckdb::unique_ptr&lt;duckdb::TupleDataChunkPart, duckdb::arena_deleter&lt;duckdb::TupleDataChunkPart&gt;, false&gt; &gt; (139,586,260 cycles, 0.03%)</title><rect x="1044.3" y="325" width="0.5" height="15.0" fill="rgb(212,34,8)" rx="2" ry="2" />
+<text  x="1047.31" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (1,365,478,086 cycles, 0.31%)</title><rect x="1362.8" y="165" width="4.4" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1365.82" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::GetAllocatedSizeInBytes (133,014,128 cycles, 0.03%)</title><rect x="184.3" y="325" width="0.4" height="15.0" fill="rgb(231,122,29)" rx="2" ry="2" />
+<text  x="187.31" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::AppendUnified (1,896,297,586 cycles, 0.44%)</title><rect x="1350.9" y="197" width="6.0" height="15.0" fill="rgb(228,108,26)" rx="2" ry="2" />
+<text  x="1353.92" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::DataChunk::Reset (137,079,039 cycles, 0.03%)</title><rect x="1169.3" y="405" width="0.4" height="15.0" fill="rgb(222,79,19)" rx="2" ry="2" />
+<text  x="1172.31" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (80,277,907,078 cycles, 18.48%)</title><rect x="610.3" y="453" width="255.0" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="613.32" y="463.5" >duckdb::ExpressionExecutor::Execute</text>
+</g>
+<g >
+<title>duckdb_je_extent_record (188,788,711 cycles, 0.04%)</title><rect x="1129.5" y="197" width="0.6" height="15.0" fill="rgb(206,6,1)" rx="2" ry="2" />
+<text  x="1132.47" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::FindOrCreateGroupsInternal (26,895,315,944 cycles, 6.19%)</title><rect x="194.6" y="437" width="85.5" height="15.0" fill="rgb(247,196,47)" rx="2" ry="2" />
+<text  x="197.64" y="447.5" >duckdb::Gr..</text>
+</g>
+<g >
+<title>duckdb::RadixHTLocalSourceState::Finalize (93,079,243,911 cycles, 21.42%)</title><rect x="865.8" y="453" width="295.7" height="15.0" fill="rgb(232,126,30)" rx="2" ry="2" />
+<text  x="868.83" y="463.5" >duckdb::RadixHTLocalSourceState::Finalize</text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::ExecutePushInternal (7,281,141,807 cycles, 1.68%)</title><rect x="1214.1" y="197" width="23.1" height="15.0" fill="rgb(208,16,4)" rx="2" ry="2" />
+<text  x="1217.09" y="207.5" >d..</text>
+</g>
+<g >
+<title>duckdb::TupleDataChunkIterator::InitializeCurrentChunk (231,801,673 cycles, 0.05%)</title><rect x="183.5" y="309" width="0.7" height="15.0" fill="rgb(220,71,17)" rx="2" ry="2" />
+<text  x="186.48" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::ExecutePushInternal (35,106,440,488 cycles, 8.08%)</title><rect x="1214.1" y="293" width="111.5" height="15.0" fill="rgb(208,16,4)" rx="2" ry="2" />
+<text  x="1217.09" y="303.5" >duckdb::Pipel..</text>
+</g>
+<g >
+<title>duckdb::Vector::Initialize (162,236,287 cycles, 0.04%)</title><rect x="159.9" y="213" width="0.5" height="15.0" fill="rgb(221,76,18)" rx="2" ry="2" />
+<text  x="162.93" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::ClientBufferManager::Allocate (727,476,907 cycles, 0.17%)</title><rect x="1040.3" y="309" width="2.3" height="15.0" fill="rgb(227,103,24)" rx="2" ry="2" />
+<text  x="1043.27" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::ClientBufferManager::Pin (342,750,107 cycles, 0.08%)</title><rect x="1126.5" y="325" width="1.1" height="15.0" fill="rgb(222,78,18)" rx="2" ry="2" />
+<text  x="1129.53" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::DataChunk::Reset (244,461,653 cycles, 0.06%)</title><rect x="1122.6" y="389" width="0.7" height="15.0" fill="rgb(222,79,19)" rx="2" ry="2" />
+<text  x="1125.56" y="399.5" ></text>
+</g>
+<g >
+<title>void duckdb::Store&lt;unsigned long&gt; (280,809,323 cycles, 0.06%)</title><rect x="1387.3" y="629" width="0.9" height="15.0" fill="rgb(253,222,53)" rx="2" ry="2" />
+<text  x="1390.34" y="639.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;unsigned int&gt; (621,287,916 cycles, 0.14%)</title><rect x="1068.1" y="357" width="2.0" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="1071.13" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineBroadcastExchangeLocalState::Push (7,294,971,365 cycles, 1.68%)</title><rect x="1214.1" y="245" width="23.2" height="15.0" fill="rgb(222,78,18)" rx="2" ry="2" />
+<text  x="1217.09" y="255.5" >d..</text>
+</g>
+<g >
+<title>duckdb::ColumnData::ScanVector (296,334,525 cycles, 0.07%)</title><rect x="1372.4" y="197" width="0.9" height="15.0" fill="rgb(230,115,27)" rx="2" ry="2" />
+<text  x="1375.35" y="207.5" ></text>
+</g>
+<g >
+<title>pac_alloc_real (245,928,606 cycles, 0.06%)</title><rect x="1041.2" y="117" width="0.8" height="15.0" fill="rgb(254,229,54)" rx="2" ry="2" />
+<text  x="1044.19" y="127.5" ></text>
+</g>
+<g >
+<title>[libc.so.6] (105,437,882 cycles, 0.02%)</title><rect x="1044.4" y="261" width="0.4" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="1047.42" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorOperations::Copy (826,186,599 cycles, 0.19%)</title><rect x="563.1" y="405" width="2.6" height="15.0" fill="rgb(250,208,49)" rx="2" ry="2" />
+<text  x="566.12" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb_je_malloc_default (396,890,985 cycles, 0.09%)</title><rect x="1040.8" y="197" width="1.2" height="15.0" fill="rgb(254,226,54)" rx="2" ry="2" />
+<text  x="1043.77" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::ColumnDataCollection::Scan (472,741,635 cycles, 0.11%)</title><rect x="301.0" y="421" width="1.5" height="15.0" fill="rgb(238,151,36)" rx="2" ry="2" />
+<text  x="304.04" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::GetBlockAllocationSize (118,960,286 cycles, 0.03%)</title><rect x="184.4" y="309" width="0.3" height="15.0" fill="rgb(205,4,1)" rx="2" ry="2" />
+<text  x="187.35" y="319.5" ></text>
+</g>
+<g >
+<title>[unknown] (112,120,370 cycles, 0.03%)</title><rect x="1389.2" y="613" width="0.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1392.22" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::DataTable::NextParallelScan (127,420,736 cycles, 0.03%)</title><rect x="1204.4" y="453" width="0.4" height="15.0" fill="rgb(213,38,9)" rx="2" ry="2" />
+<text  x="1207.37" y="463.5" ></text>
+</g>
+<g >
+<title>duckdb::HashJoinTableInitTask::ExecuteTask (295,734,713 cycles, 0.07%)</title><rect x="22.0" y="533" width="0.9" height="15.0" fill="rgb(223,85,20)" rx="2" ry="2" />
+<text  x="24.95" y="543.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (10,642,464,979 cycles, 2.45%)</title><rect x="1044.8" y="389" width="33.8" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="1047.81" y="399.5" >du..</text>
+</g>
+<g >
+<title>pac_dalloc_impl (178,623,983 cycles, 0.04%)</title><rect x="1173.5" y="229" width="0.6" height="15.0" fill="rgb(218,61,14)" rx="2" ry="2" />
+<text  x="1176.52" y="239.5" ></text>
+</g>
+<g >
+<title>[unknown] (156,709,602 cycles, 0.04%)</title><rect x="1058.7" y="357" width="0.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1061.71" y="367.5" ></text>
+</g>
+<g >
+<title>[unknown] (459,907,569 cycles, 0.11%)</title><rect x="1208.9" y="597" width="1.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1211.88" y="607.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (18,584,181,917 cycles, 4.28%)</title><rect x="805.2" y="405" width="59.0" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="808.20" y="415.5" >duckdb..</text>
+</g>
+<g >
+<title>[libc.so.6] (376,498,056,371 cycles, 86.66%)</title><rect x="10.2" y="629" width="1195.9" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="13.19" y="639.5" >[libc.so.6]</text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scan (8,714,266,366 cycles, 2.01%)</title><rect x="1169.1" y="437" width="27.7" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="1172.08" y="447.5" >d..</text>
+</g>
+<g >
+<title>void duckdb::Store&lt;unsigned long&gt; (1,341,162,258 cycles, 0.31%)</title><rect x="1074.4" y="341" width="4.2" height="15.0" fill="rgb(253,222,53)" rx="2" ry="2" />
+<text  x="1077.36" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::Append (848,408,645 cycles, 0.20%)</title><rect x="1234.0" y="117" width="2.7" height="15.0" fill="rgb(252,217,51)" rx="2" ry="2" />
+<text  x="1237.04" y="127.5" ></text>
+</g>
+<g >
+<title>[unknown] (325,280,456 cycles, 0.07%)</title><rect x="1241.6" y="165" width="1.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1244.60" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::GetSizeInBytes (540,869,427 cycles, 0.12%)</title><rect x="281.7" y="453" width="1.7" height="15.0" fill="rgb(220,73,17)" rx="2" ry="2" />
+<text  x="284.67" y="463.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (937,637,407 cycles, 0.22%)</title><rect x="1368.9" y="197" width="3.0" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1371.92" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::GatherRHS (9,054,314,406 cycles, 2.08%)</title><rect x="577.2" y="405" width="28.8" height="15.0" fill="rgb(234,134,32)" rx="2" ry="2" />
+<text  x="580.24" y="415.5" >du..</text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::GetSizeInBytes (133,014,128 cycles, 0.03%)</title><rect x="184.3" y="341" width="0.4" height="15.0" fill="rgb(220,73,17)" rx="2" ry="2" />
+<text  x="187.31" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandlesInternal (491,879,420 cycles, 0.11%)</title><rect x="260.4" y="341" width="1.6" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="263.44" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::RowMatcher::Match (3,236,913,761 cycles, 0.75%)</title><rect x="1281.1" y="197" width="10.2" height="15.0" fill="rgb(229,112,26)" rx="2" ry="2" />
+<text  x="1284.06" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::Vector::Flatten (143,606,205 cycles, 0.03%)</title><rect x="290.3" y="405" width="0.5" height="15.0" fill="rgb(214,44,10)" rx="2" ry="2" />
+<text  x="293.30" y="415.5" ></text>
+</g>
+<g >
+<title>[unknown] (159,572,658 cycles, 0.04%)</title><rect x="1386.3" y="613" width="0.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1389.27" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::RowOperations::FinalizeStates (296,757,650 cycles, 0.07%)</title><rect x="1367.6" y="229" width="0.9" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="1370.59" y="239.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;long&gt; (1,176,187,980 cycles, 0.27%)</title><rect x="1293.5" y="165" width="3.8" height="15.0" fill="rgb(209,20,4)" rx="2" ry="2" />
+<text  x="1296.53" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::BuildFastPath (552,509,149 cycles, 0.13%)</title><rect x="1248.0" y="149" width="1.8" height="15.0" fill="rgb(248,199,47)" rx="2" ry="2" />
+<text  x="1251.04" y="159.5" ></text>
+</g>
+<g >
+<title>void duckdb::BitpackingScanPartial&lt;unsigned long, long, unsigned long&gt; (1,341,855,904 cycles, 0.31%)</title><rect x="1200.1" y="373" width="4.2" height="15.0" fill="rgb(229,111,26)" rx="2" ry="2" />
+<text  x="1203.05" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::Allocator::AllocateData (131,978,784 cycles, 0.03%)</title><rect x="247.9" y="229" width="0.5" height="15.0" fill="rgb(209,22,5)" rx="2" ry="2" />
+<text  x="250.94" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (1,176,187,980 cycles, 0.27%)</title><rect x="1293.5" y="181" width="3.8" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1296.53" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::ColumnDataCollectionSegment::ReadChunk (257,401,883 cycles, 0.06%)</title><rect x="301.3" y="405" width="0.8" height="15.0" fill="rgb(213,38,9)" rx="2" ry="2" />
+<text  x="304.32" y="415.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;unsigned long&gt; (102,874,550 cycles, 0.02%)</title><rect x="1208.3" y="597" width="0.3" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="1211.28" y="607.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalProjection::Execute (8,735,277,833 cycles, 2.01%)</title><rect x="1297.9" y="261" width="27.7" height="15.0" fill="rgb(225,93,22)" rx="2" ry="2" />
+<text  x="1300.86" y="271.5" >d..</text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::UpdateAggregates (181,029,646 cycles, 0.04%)</title><rect x="1232.9" y="133" width="0.6" height="15.0" fill="rgb(248,198,47)" rx="2" ry="2" />
+<text  x="1235.95" y="143.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::Allocate (219,189,096 cycles, 0.05%)</title><rect x="110.1" y="213" width="0.7" height="15.0" fill="rgb(221,73,17)" rx="2" ry="2" />
+<text  x="113.12" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::BlockHandle::Load (137,744,527 cycles, 0.03%)</title><rect x="1199.4" y="325" width="0.4" height="15.0" fill="rgb(252,218,52)" rx="2" ry="2" />
+<text  x="1202.38" y="335.5" ></text>
+</g>
+<g >
+<title>bool duckdb::VectorCastHelpers::TryCastLoop&lt;unsigned long, duckdb::hugeint_t, duckdb::NumericTryCast&gt; (300,675,772 cycles, 0.07%)</title><rect x="1255.5" y="165" width="0.9" height="15.0" fill="rgb(217,57,13)" rx="2" ry="2" />
+<text  x="1258.48" y="175.5" ></text>
+</g>
+<g >
+<title>void duckdb::ScalarExecutor::ExecuteFlat&lt;false, 0ul, int, duckdb::VariadicLambdaAdapter&lt;int, duckdb::CreateCsrEdgeFunction (8,476,883,434 cycles, 1.95%)</title><rect x="1298.2" y="165" width="26.9" height="15.0" fill="rgb(228,109,26)" rx="2" ry="2" />
+<text  x="1301.18" y="175.5" >v..</text>
+</g>
+<g >
+<title>duckdb::Vector::Vector (177,205,588 cycles, 0.04%)</title><rect x="159.9" y="229" width="0.5" height="15.0" fill="rgb(252,218,52)" rx="2" ry="2" />
+<text  x="162.88" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::Repartition (427,779,587 cycles, 0.10%)</title><rect x="1252.8" y="229" width="1.3" height="15.0" fill="rgb(226,99,23)" rx="2" ry="2" />
+<text  x="1255.78" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::HyperLogLogP&lt;8ul&gt;::Update (210,419,849 cycles, 0.05%)</title><rect x="1239.1" y="213" width="0.7" height="15.0" fill="rgb(230,116,27)" rx="2" ry="2" />
+<text  x="1242.13" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::CopyRows (1,186,788,970 cycles, 0.27%)</title><rect x="286.5" y="405" width="3.8" height="15.0" fill="rgb(233,131,31)" rx="2" ry="2" />
+<text  x="289.53" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::Hash (284,916,953 cycles, 0.07%)</title><rect x="1291.9" y="213" width="0.9" height="15.0" fill="rgb(254,225,53)" rx="2" ry="2" />
+<text  x="1294.87" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalHashJoin::ExecuteInternal (13,261,721,268 cycles, 3.05%)</title><rect x="1255.5" y="245" width="42.1" height="15.0" fill="rgb(231,123,29)" rx="2" ry="2" />
+<text  x="1258.48" y="255.5" >duc..</text>
+</g>
+<g >
+<title>void duckdb::VariadicExecutor::Execute&lt;int, long, long, long, duckdb::CreateCsrEdgeFunction (57,887,895,462 cycles, 13.32%)</title><rect x="617.9" y="389" width="183.8" height="15.0" fill="rgb(205,4,1)" rx="2" ry="2" />
+<text  x="620.86" y="399.5" >void duckdb::VariadicEx..</text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::ExecutePushInternal (265,109,266,572 cycles, 61.02%)</title><rect x="23.4" y="501" width="842.1" height="15.0" fill="rgb(208,16,4)" rx="2" ry="2" />
+<text  x="26.39" y="511.5" >duckdb::PipelineExecutor::ExecutePushInternal</text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedScatter&lt;unsigned long&gt; (268,034,335 cycles, 0.06%)</title><rect x="1221.1" y="69" width="0.8" height="15.0" fill="rgb(246,189,45)" rx="2" ry="2" />
+<text  x="1224.07" y="79.5" ></text>
+</g>
+<g >
+<title>bool duckdb::VectorCastHelpers::TemplatedCastLoop&lt;unsigned long, unsigned int, duckdb::UncheckedNumericCast&gt; (198,896,703 cycles, 0.05%)</title><rect x="611.1" y="389" width="0.6" height="15.0" fill="rgb(242,171,40)" rx="2" ry="2" />
+<text  x="614.06" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (136,308,999 cycles, 0.03%)</title><rect x="294.3" y="437" width="0.4" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="297.31" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::Execute (50,199,003,950 cycles, 11.55%)</title><rect x="1214.0" y="309" width="159.5" height="15.0" fill="rgb(251,212,50)" rx="2" ry="2" />
+<text  x="1217.04" y="319.5" >duckdb::PipelineExec..</text>
+</g>
+<g >
+<title>duckdb::BufferHandle::Destroy (523,932,814 cycles, 0.12%)</title><rect x="1172.6" y="341" width="1.7" height="15.0" fill="rgb(246,192,46)" rx="2" ry="2" />
+<text  x="1175.59" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorBuffer::SetVectorSize (132,029,977 cycles, 0.03%)</title><rect x="258.9" y="341" width="0.4" height="15.0" fill="rgb(220,72,17)" rx="2" ry="2" />
+<text  x="261.86" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (3,870,265,950 cycles, 0.89%)</title><rect x="219.0" y="389" width="12.2" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="221.96" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::CreateRowBlock (302,578,976 cycles, 0.07%)</title><rect x="247.7" y="341" width="1.0" height="15.0" fill="rgb(250,210,50)" rx="2" ry="2" />
+<text  x="250.72" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::BufferHandle::~BufferHandle (718,498,330 cycles, 0.17%)</title><rect x="1127.9" y="341" width="2.3" height="15.0" fill="rgb(214,45,10)" rx="2" ry="2" />
+<text  x="1130.95" y="351.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;unsigned long&gt; (160,453,461 cycles, 0.04%)</title><rect x="1252.8" y="165" width="0.5" height="15.0" fill="rgb(240,164,39)" rx="2" ry="2" />
+<text  x="1255.78" y="175.5" ></text>
+</g>
+<g >
+<title>main (51,061,788,473 cycles, 11.75%)</title><rect x="1212.2" y="581" width="162.2" height="15.0" fill="rgb(243,179,42)" rx="2" ry="2" />
+<text  x="1215.24" y="591.5" >main</text>
+</g>
+<g >
+<title>void duckdb::PartitionedTupleData::BuildBufferSpace&lt;true&gt; (289,730,338 cycles, 0.07%)</title><rect x="178.9" y="309" width="0.9" height="15.0" fill="rgb(214,43,10)" rx="2" ry="2" />
+<text  x="181.92" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::RowOperations::UpdateStates (981,769,332 cycles, 0.23%)</title><rect x="158.4" y="325" width="3.1" height="15.0" fill="rgb(236,144,34)" rx="2" ry="2" />
+<text  x="161.42" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorOperations::Hash (709,212,641 cycles, 0.16%)</title><rect x="29.4" y="325" width="2.2" height="15.0" fill="rgb(248,202,48)" rx="2" ry="2" />
+<text  x="32.37" y="335.5" ></text>
+</g>
+<g >
+<title>[libc.so.6] (122,877,962 cycles, 0.03%)</title><rect x="1044.4" y="277" width="0.4" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="1047.36" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (2,568,149,883 cycles, 0.59%)</title><rect x="303.6" y="421" width="8.2" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="306.60" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::Execute (178,021,472,900 cycles, 40.98%)</title><rect x="300.0" y="485" width="565.4" height="15.0" fill="rgb(251,212,50)" rx="2" ry="2" />
+<text  x="302.96" y="495.5" >duckdb::PipelineExecutor::Execute</text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::PinRowBlock (97,924,257 cycles, 0.02%)</title><rect x="258.5" y="325" width="0.4" height="15.0" fill="rgb(245,184,44)" rx="2" ry="2" />
+<text  x="261.54" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Abandon (437,537,853 cycles, 0.10%)</title><rect x="1325.6" y="229" width="1.4" height="15.0" fill="rgb(207,11,2)" rx="2" ry="2" />
+<text  x="1328.60" y="239.5" ></text>
+</g>
+<g >
+<title>duckdb::FlatVector::SetSize (135,101,449 cycles, 0.03%)</title><rect x="257.5" y="341" width="0.4" height="15.0" fill="rgb(234,133,32)" rx="2" ry="2" />
+<text  x="260.47" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::CopyVectorBuffer (777,832,730 cycles, 0.18%)</title><rect x="563.2" y="373" width="2.5" height="15.0" fill="rgb(208,15,3)" rx="2" ry="2" />
+<text  x="566.22" y="383.5" ></text>
+</g>
+<g >
+<title>[unknown] (265,665,694 cycles, 0.06%)</title><rect x="1324.3" y="149" width="0.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1327.26" y="159.5" ></text>
+</g>
+<g >
+<title>void duckdb::Store&lt;unsigned long&gt; (105,707,241 cycles, 0.02%)</title><rect x="297.8" y="389" width="0.3" height="15.0" fill="rgb(253,222,53)" rx="2" ry="2" />
+<text  x="300.78" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::InitializeAppendStateInternal (281,806,097 cycles, 0.06%)</title><rect x="27.9" y="325" width="0.9" height="15.0" fill="rgb(251,215,51)" rx="2" ry="2" />
+<text  x="30.91" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::RowMatcher::Match (502,945,754 cycles, 0.12%)</title><rect x="1356.9" y="197" width="1.6" height="15.0" fill="rgb(229,112,26)" rx="2" ry="2" />
+<text  x="1359.94" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (8,718,840,064 cycles, 2.01%)</title><rect x="1297.9" y="229" width="27.7" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="1300.86" y="239.5" >d..</text>
+</g>
+<g >
+<title>duckdb::RowOperations::InitializeStates (136,488,848 cycles, 0.03%)</title><rect x="1232.5" y="117" width="0.4" height="15.0" fill="rgb(252,217,52)" rx="2" ry="2" />
+<text  x="1235.51" y="127.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandles (806,965,184 cycles, 0.19%)</title><rect x="1127.7" y="373" width="2.5" height="15.0" fill="rgb(254,227,54)" rx="2" ry="2" />
+<text  x="1130.67" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::Vector::Vector (97,107,789 cycles, 0.02%)</title><rect x="1292.8" y="213" width="0.3" height="15.0" fill="rgb(252,218,52)" rx="2" ry="2" />
+<text  x="1295.77" y="223.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::InitializeChunkStateInternal (684,962,427 cycles, 0.16%)</title><rect x="1170.1" y="389" width="2.2" height="15.0" fill="rgb(225,94,22)" rx="2" ry="2" />
+<text  x="1173.14" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::FetchFromSource (106,847,548,938 cycles, 24.59%)</title><rect x="865.5" y="501" width="339.4" height="15.0" fill="rgb(209,19,4)" rx="2" ry="2" />
+<text  x="868.49" y="511.5" >duckdb::PipelineExecutor::FetchFromSource</text>
+</g>
+<g >
+<title>duckdb::ColumnDataCollectionSegment::ReadVector (203,375,678 cycles, 0.05%)</title><rect x="301.4" y="389" width="0.7" height="15.0" fill="rgb(225,93,22)" rx="2" ry="2" />
+<text  x="304.43" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::RestoreConstantArgumentCardinality (122,883,075 cycles, 0.03%)</title><rect x="1374.7" y="613" width="0.4" height="15.0" fill="rgb(224,91,21)" rx="2" ry="2" />
+<text  x="1377.68" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::Build (1,433,822,624 cycles, 0.33%)</title><rect x="294.7" y="469" width="4.6" height="15.0" fill="rgb(206,6,1)" rx="2" ry="2" />
+<text  x="297.74" y="479.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::CreateRowBlock (798,508,686 cycles, 0.18%)</title><rect x="1040.2" y="325" width="2.5" height="15.0" fill="rgb(250,210,50)" rx="2" ry="2" />
+<text  x="1043.16" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::InitializeValidityMask (371,608,248 cycles, 0.09%)</title><rect x="295.8" y="421" width="1.2" height="15.0" fill="rgb(249,206,49)" rx="2" ry="2" />
+<text  x="298.82" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::GetRowPointers (79,959,522,372 cycles, 18.40%)</title><rect x="311.8" y="421" width="253.9" height="15.0" fill="rgb(230,118,28)" rx="2" ry="2" />
+<text  x="314.76" y="431.5" >duckdb::JoinHashTable::GetRowPoin..</text>
+</g>
+<g >
+<title>duckdb::VectorBuffer::Copy (1,142,318,956 cycles, 0.26%)</title><rect x="1163.3" y="405" width="3.7" height="15.0" fill="rgb(209,18,4)" rx="2" ry="2" />
+<text  x="1166.33" y="415.5" ></text>
+</g>
+<g >
+<title>[unknown] (468,097,494 cycles, 0.11%)</title><rect x="1378.1" y="613" width="1.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1381.14" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::InitializeValidityMask (710,081,661 cycles, 0.16%)</title><rect x="1351.7" y="165" width="2.2" height="15.0" fill="rgb(249,206,49)" rx="2" ry="2" />
+<text  x="1354.69" y="175.5" ></text>
+</g>
+<g >
+<title>duckdb::TaskScheduler::ExecuteForever (376,382,032,237 cycles, 86.63%)</title><rect x="10.3" y="581" width="1195.5" height="15.0" fill="rgb(231,123,29)" rx="2" ry="2" />
+<text  x="13.25" y="591.5" >duckdb::TaskScheduler::ExecuteForever</text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandlesInternal (576,234,068 cycles, 0.13%)</title><rect x="1172.4" y="373" width="1.9" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="1175.42" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::BuildFastPath (108,208,687 cycles, 0.02%)</title><rect x="179.3" y="261" width="0.4" height="15.0" fill="rgb(248,199,47)" rx="2" ry="2" />
+<text  x="182.34" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::AppendUnified (1,625,717,658 cycles, 0.37%)</title><rect x="1039.6" y="389" width="5.2" height="15.0" fill="rgb(247,195,46)" rx="2" ry="2" />
+<text  x="1042.65" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixPartitionedTupleData::ComputePartitionIndices (221,650,429 cycles, 0.05%)</title><rect x="1234.0" y="101" width="0.7" height="15.0" fill="rgb(233,130,31)" rx="2" ry="2" />
+<text  x="1237.04" y="111.5" ></text>
+</g>
+<g >
+<title>bool duckdb::Hugeint::TryConvert&lt;unsigned long&gt; (948,985,878 cycles, 0.22%)</title><rect x="308.4" y="357" width="3.1" height="15.0" fill="rgb(235,141,33)" rx="2" ry="2" />
+<text  x="311.44" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::FileBuffer::~FileBuffer (578,479,267 cycles, 0.13%)</title><rect x="1128.3" y="261" width="1.9" height="15.0" fill="rgb(250,208,49)" rx="2" ry="2" />
+<text  x="1131.34" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Abandon (133,755,795 cycles, 0.03%)</title><rect x="1237.3" y="245" width="0.4" height="15.0" fill="rgb(207,11,2)" rx="2" ry="2" />
+<text  x="1240.26" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (8,706,169,356 cycles, 2.00%)</title><rect x="203.6" y="405" width="27.6" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="206.59" y="415.5" >d..</text>
+</g>
+<g >
+<title>duckdb::FlatVector::SetSize (96,432,175 cycles, 0.02%)</title><rect x="1383.8" y="613" width="0.3" height="15.0" fill="rgb(234,133,32)" rx="2" ry="2" />
+<text  x="1386.83" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::RadixPartitionedHashTable::CreateHT (265,980,808 cycles, 0.06%)</title><rect x="1160.4" y="437" width="0.8" height="15.0" fill="rgb(219,67,16)" rx="2" ry="2" />
+<text  x="1163.37" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::PushInputChunk (50,972,885,804 cycles, 11.73%)</title><rect x="24.2" y="421" width="161.9" height="15.0" fill="rgb(211,29,6)" rx="2" ry="2" />
+<text  x="27.17" y="431.5" >duckdb::PipelineExec..</text>
+</g>
+<g >
+<title>duckdb::PhysicalHashAggregate::Sink (50,532,701,455 cycles, 11.63%)</title><rect x="24.5" y="389" width="160.5" height="15.0" fill="rgb(242,170,40)" rx="2" ry="2" />
+<text  x="27.50" y="399.5" >duckdb::PhysicalHash..</text>
+</g>
+<g >
+<title>duckdb::BlockHandle::BlockHandle (105,860,944 cycles, 0.02%)</title><rect x="1040.4" y="261" width="0.3" height="15.0" fill="rgb(212,36,8)" rx="2" ry="2" />
+<text  x="1043.39" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::GetRowPointer (394,039,147 cycles, 0.09%)</title><rect x="1126.4" y="357" width="1.3" height="15.0" fill="rgb(251,212,50)" rx="2" ry="2" />
+<text  x="1129.42" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (6,110,098,949 cycles, 1.41%)</title><rect x="1059.2" y="373" width="19.4" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="1062.21" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::InsertHashes (456,009,672 cycles, 0.10%)</title><rect x="1212.5" y="293" width="1.4" height="15.0" fill="rgb(245,185,44)" rx="2" ry="2" />
+<text  x="1215.47" y="303.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardColumnData::Scan (2,014,661,227 cycles, 0.46%)</title><rect x="1197.9" y="421" width="6.4" height="15.0" fill="rgb(252,219,52)" rx="2" ry="2" />
+<text  x="1200.91" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::DataChunk::ReferenceColumns (114,928,549 cycles, 0.03%)</title><rect x="303.0" y="437" width="0.4" height="15.0" fill="rgb(253,222,53)" rx="2" ry="2" />
+<text  x="306.03" y="447.5" ></text>
+</g>
+<g >
+<title>duckdb::FileBuffer::~FileBuffer (578,479,267 cycles, 0.13%)</title><rect x="1128.3" y="277" width="1.9" height="15.0" fill="rgb(250,208,49)" rx="2" ry="2" />
+<text  x="1131.34" y="287.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::InsertHashes (3,069,933,666 cycles, 0.71%)</title><rect x="11.9" y="501" width="9.7" height="15.0" fill="rgb(245,185,44)" rx="2" ry="2" />
+<text  x="14.86" y="511.5" ></text>
+</g>
+<g >
+<title>duckdb::SingleFileBlockManager::CheckChecksum (239,756,332 cycles, 0.06%)</title><rect x="1198.4" y="293" width="0.8" height="15.0" fill="rgb(216,52,12)" rx="2" ry="2" />
+<text  x="1201.42" y="303.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,815,386,413 cycles, 0.42%)</title><rect x="213.2" y="373" width="5.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="216.19" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataChunkIterator::Next (263,240,228 cycles, 0.06%)</title><rect x="183.4" y="325" width="0.8" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="186.38" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::VectorBuffer::Copy (826,186,599 cycles, 0.19%)</title><rect x="563.1" y="389" width="2.6" height="15.0" fill="rgb(209,18,4)" rx="2" ry="2" />
+<text  x="566.12" y="399.5" ></text>
+</g>
+<g >
+<title>duckdb::RowOperations::UpdateStates (213,934,621 cycles, 0.05%)</title><rect x="280.3" y="421" width="0.7" height="15.0" fill="rgb(236,144,34)" rx="2" ry="2" />
+<text  x="283.27" y="431.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandles (116,127,727 cycles, 0.03%)</title><rect x="188.1" y="405" width="0.4" height="15.0" fill="rgb(254,227,54)" rx="2" ry="2" />
+<text  x="191.14" y="415.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (782,510,465 cycles, 0.18%)</title><rect x="1242.6" y="181" width="2.5" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="1245.63" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::BuildFastPath (130,585,903 cycles, 0.03%)</title><rect x="1383.8" y="629" width="0.4" height="15.0" fill="rgb(248,199,47)" rx="2" ry="2" />
+<text  x="1386.83" y="639.5" ></text>
+</g>
+<g >
+<title>void duckdb::Store&lt;unsigned long&gt; (887,105,013 cycles, 0.20%)</title><rect x="228.4" y="357" width="2.8" height="15.0" fill="rgb(253,222,53)" rx="2" ry="2" />
+<text  x="231.43" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::DataChunk::Reset (655,640,931 cycles, 0.15%)</title><rect x="608.1" y="469" width="2.1" height="15.0" fill="rgb(222,79,19)" rx="2" ry="2" />
+<text  x="611.09" y="479.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineExecutor::Execute (22,210,347,191 cycles, 5.11%)</title><rect x="1255.1" y="277" width="70.5" height="15.0" fill="rgb(251,212,50)" rx="2" ry="2" />
+<text  x="1258.05" y="287.5" >duckdb:..</text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::FindOrCreateGroupsInternal (39,041,791,635 cycles, 8.99%)</title><rect x="34.2" y="341" width="124.0" height="15.0" fill="rgb(247,196,47)" rx="2" ry="2" />
+<text  x="37.21" y="351.5" >duckdb::Grouped..</text>
+</g>
+<g >
+<title>duckdb::ColumnSegment::InitializeScan (301,320,397 cycles, 0.07%)</title><rect x="1198.4" y="357" width="1.0" height="15.0" fill="rgb(220,71,17)" rx="2" ry="2" />
+<text  x="1201.42" y="367.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,908,161,222 cycles, 0.44%)</title><rect x="1206.1" y="629" width="6.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1209.11" y="639.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::CopyRows (2,258,890,912 cycles, 0.52%)</title><rect x="170.1" y="309" width="7.2" height="15.0" fill="rgb(233,131,31)" rx="2" ry="2" />
+<text  x="173.14" y="319.5" ></text>
+</g>
+<g >
+<title>duckdb::PipelineBroadcastExchange::Push (51,137,555,789 cycles, 11.77%)</title><rect x="23.7" y="469" width="162.5" height="15.0" fill="rgb(207,13,3)" rx="2" ry="2" />
+<text  x="26.74" y="479.5" >duckdb::PipelineBroa..</text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::InitializeChunkState (184,510,989 cycles, 0.04%)</title><rect x="1362.2" y="181" width="0.6" height="15.0" fill="rgb(230,118,28)" rx="2" ry="2" />
+<text  x="1365.23" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::PinRowBlock (147,906,598 cycles, 0.03%)</title><rect x="131.7" y="229" width="0.4" height="15.0" fill="rgb(245,184,44)" rx="2" ry="2" />
+<text  x="134.65" y="239.5" ></text>
+</g>
+<g >
+<title>[unknown] (911,228,385 cycles, 0.21%)</title><rect x="615.0" y="373" width="2.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="617.96" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::PhysicalHashJoin::Sink (1,570,131,623 cycles, 0.36%)</title><rect x="294.3" y="485" width="5.0" height="15.0" fill="rgb(241,167,40)" rx="2" ry="2" />
+<text  x="297.31" y="495.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (18,584,181,917 cycles, 4.28%)</title><rect x="805.2" y="389" width="59.0" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="808.20" y="399.5" >duckdb..</text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Scatter (11,694,008,403 cycles, 2.69%)</title><rect x="47.1" y="309" width="37.2" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="50.12" y="319.5" >duc..</text>
+</g>
+<g >
+<title>[unknown] (155,358,030 cycles, 0.04%)</title><rect x="1377.4" y="613" width="0.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1380.38" y="623.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardVectorBuffer::GetData (5,393,902,816 cycles, 1.24%)</title><rect x="467.1" y="389" width="17.1" height="15.0" fill="rgb(234,133,31)" rx="2" ry="2" />
+<text  x="470.07" y="399.5" ></text>
+</g>
+<g >
+<title>[unknown] (4,681,530,756 cycles, 1.08%)</title><rect x="55.8" y="277" width="14.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="58.83" y="287.5" ></text>
+</g>
+<g >
+<title>void duckdb::TupleDataTemplatedGather&lt;long&gt; (1,231,676,774 cycles, 0.28%)</title><rect x="1362.8" y="149" width="3.9" height="15.0" fill="rgb(209,20,4)" rx="2" ry="2" />
+<text  x="1365.82" y="159.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (9,038,332,046 cycles, 2.08%)</title><rect x="577.3" y="389" width="28.7" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="580.30" y="399.5" >du..</text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::ScanStructure::Next (10,008,809,449 cycles, 2.30%)</title><rect x="576.3" y="437" width="31.7" height="15.0" fill="rgb(206,4,1)" rx="2" ry="2" />
+<text  x="579.25" y="447.5" >du..</text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::ReleaseOrStoreHandlesInternal (116,127,727 cycles, 0.03%)</title><rect x="188.1" y="373" width="0.4" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="191.14" y="383.5" ></text>
+</g>
+<g >
+<title>duckdb::FileBuffer::ResizeInternal (445,044,448 cycles, 0.10%)</title><rect x="1040.7" y="245" width="1.4" height="15.0" fill="rgb(234,136,32)" rx="2" ry="2" />
+<text  x="1043.72" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb::GroupedAggregateHashTable::Repartition (427,779,587 cycles, 0.10%)</title><rect x="1252.8" y="245" width="1.3" height="15.0" fill="rgb(219,67,16)" rx="2" ry="2" />
+<text  x="1255.78" y="255.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::RegisterMemory (709,558,245 cycles, 0.16%)</title><rect x="1040.3" y="277" width="2.3" height="15.0" fill="rgb(225,92,22)" rx="2" ry="2" />
+<text  x="1043.33" y="287.5" ></text>
+</g>
+<g >
+<title>void duckdb::AggregateFunction::UnaryScatterUpdate&lt;duckdb::(anonymous namespace)::FirstState&lt;long&gt;, long, duckdb::(anonymous namespace)::FirstFunction&lt;false, true&gt; &gt; (164,428,188 cycles, 0.04%)</title><rect x="1232.9" y="101" width="0.6" height="15.0" fill="rgb(241,165,39)" rx="2" ry="2" />
+<text  x="1235.95" y="111.5" ></text>
+</g>
+<g >
+<title>duckdb::JoinHashTable::Probe (11,597,259,032 cycles, 2.67%)</title><rect x="1256.4" y="229" width="36.9" height="15.0" fill="rgb(254,228,54)" rx="2" ry="2" />
+<text  x="1259.44" y="239.5" >duc..</text>
+</g>
+<g >
+<title>duckdb::TupleDataAllocator::GetRowPointer (199,326,400 cycles, 0.05%)</title><rect x="258.2" y="341" width="0.7" height="15.0" fill="rgb(251,212,50)" rx="2" ry="2" />
+<text  x="261.22" y="351.5" ></text>
+</g>
+<g >
+<title>duckdb::ExpressionExecutor::Execute (8,735,277,833 cycles, 2.01%)</title><rect x="1297.9" y="245" width="27.7" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="1300.86" y="255.5" >d..</text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::RegisterMemory (203,846,959 cycles, 0.05%)</title><rect x="110.2" y="197" width="0.6" height="15.0" fill="rgb(225,92,22)" rx="2" ry="2" />
+<text  x="113.17" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb_je_large_palloc (99,683,076 cycles, 0.02%)</title><rect x="248.0" y="197" width="0.3" height="15.0" fill="rgb(243,175,41)" rx="2" ry="2" />
+<text  x="250.99" y="207.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::GetAllocatedSizeInBytes (117,489,204 cycles, 0.03%)</title><rect x="1233.7" y="133" width="0.3" height="15.0" fill="rgb(231,122,29)" rx="2" ry="2" />
+<text  x="1236.66" y="143.5" ></text>
+</g>
+<g >
+<title>duckdb::BitpackingScanState&lt;unsigned long, long&gt;::LoadGroup (200,996,287 cycles, 0.05%)</title><rect x="1202.9" y="357" width="0.7" height="15.0" fill="rgb(236,143,34)" rx="2" ry="2" />
+<text  x="1205.93" y="367.5" ></text>
+</g>
+<g >
+<title>duckdb::DuckTableScanState::TableScanFunc (424,603,300 cycles, 0.10%)</title><rect x="1372.0" y="261" width="1.3" height="15.0" fill="rgb(224,90,21)" rx="2" ry="2" />
+<text  x="1375.00" y="271.5" ></text>
+</g>
+<g >
+<title>duckdb::FileBuffer::~FileBuffer (419,678,779 cycles, 0.10%)</title><rect x="1172.8" y="293" width="1.3" height="15.0" fill="rgb(250,208,49)" rx="2" ry="2" />
+<text  x="1175.81" y="303.5" ></text>
+</g>
+<g >
+<title>duckdb::ClientContext::Query (50,871,164,068 cycles, 11.71%)</title><rect x="1212.2" y="421" width="161.6" height="15.0" fill="rgb(245,187,44)" rx="2" ry="2" />
+<text  x="1215.24" y="431.5" >duckdb::ClientContex..</text>
+</g>
+<g >
+<title>duckdb::ClientBufferManager::Allocate (268,765,979 cycles, 0.06%)</title><rect x="247.8" y="325" width="0.8" height="15.0" fill="rgb(227,103,24)" rx="2" ry="2" />
+<text  x="250.78" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardVectorBuffer::FlattenSliceInternal (143,606,205 cycles, 0.03%)</title><rect x="290.3" y="357" width="0.5" height="15.0" fill="rgb(238,155,37)" rx="2" ry="2" />
+<text  x="293.30" y="367.5" ></text>
+</g>
+<g >
+<title>[unknown] (436,005,152 cycles, 0.10%)</title><rect x="1206.5" y="597" width="1.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1209.48" y="607.5" ></text>
+</g>
+<g >
+<title>duckdb::TupleDataCollection::Gather (1,365,478,086 cycles, 0.31%)</title><rect x="1362.8" y="181" width="4.4" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="1365.82" y="191.5" ></text>
+</g>
+<g >
+<title>duckdb::StandardBufferManager::Pin (301,320,397 cycles, 0.07%)</title><rect x="1198.4" y="325" width="1.0" height="15.0" fill="rgb(215,48,11)" rx="2" ry="2" />
+<text  x="1201.42" y="335.5" ></text>
+</g>
+<g >
+<title>duckdb::PartitionedTupleData::AppendUnified (13,129,997,893 cycles, 3.02%)</title><rect x="1039.4" y="405" width="41.7" height="15.0" fill="rgb(228,108,26)" rx="2" ry="2" />
+<text  x="1042.37" y="415.5" >duc..</text>
+</g>
+</g>
+</svg>
