@@ -110,6 +110,36 @@ Query exceeded maximum execution time
 statement ok
 RESET max_execution_time;
 
+# Many short single-source searches: each row visits fewer vertices than one check interval, together they take seconds
+statement ok
+FROM build_csr();
+
+statement ok
+SET max_execution_time = 500;
+
+statement error
+SELECT count(shortestpathbounded(0, (SELECT count(*) FROM v), id, 99999, 0, 30000)) FROM v WHERE id < 4000;
+----
+Query exceeded maximum execution time
+
+statement ok
+RESET max_execution_time;
+
+# The same for iterativelengthbounded: a different upper bound per row gives one source per search
+statement ok
+FROM build_csr();
+
+statement ok
+SET max_execution_time = 500;
+
+statement error
+SELECT count(iterativelengthbounded(0, (SELECT count(*) FROM v), id, 99999, 0, 30000 + id)) FROM v WHERE id < 4000;
+----
+Query exceeded maximum execution time
+
+statement ok
+RESET max_execution_time;
+
 # shortestpath keeps a parent per vertex and lane, so it runs on the first 20000 vertices of the path
 statement ok
 FROM build_csr();

@@ -312,8 +312,9 @@ struct BoundedSearch {
 		}
 	}
 
-	void Run(ClientContext &context, int64_t v_size_p, const int64_t *v, const vector<int64_t> &e,
-	         const vector<int64_t> &edge_ids, int64_t src_p, int64_t lower_p, int64_t upper_p) {
+	void Run(ClientContext &context, InterruptChecker &interrupt, int64_t v_size_p, const int64_t *v,
+	         const vector<int64_t> &e, const vector<int64_t> &edge_ids, int64_t src_p, int64_t lower_p,
+	         int64_t upper_p) {
 		if (has_search && v_size == v_size_p && src == src_p && lower == lower_p && upper == upper_p) {
 			return;
 		}
@@ -335,7 +336,6 @@ struct BoundedSearch {
 
 		frontier.clear();
 		frontier.push_back(src);
-		InterruptChecker interrupt(context);
 		bool reached_lower = true;
 		for (int64_t level = 1; level <= lower; level++) {
 			interrupt.Step(frontier.size());
@@ -482,6 +482,8 @@ struct BoundedInput {
 	const vector<int64_t> &edge_ids;
 	//! The rows with a valid input; the result of every other row is set to NULL.
 	vector<BoundedRow> rows;
+	//! Shared by all searches of the call, so that the work of short searches adds up to a check.
+	InterruptChecker interrupt;
 };
 
 BoundedInput ReadBoundedInput(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -505,7 +507,8 @@ BoundedInput ReadBoundedInput(DataChunk &args, ExpressionState &state, Vector &r
 	                    reinterpret_cast<int64_t *>(csr->v),
 	                    csr->e,
 	                    csr->edge_ids,
-	                    {}};
+	                    {},
+	                    InterruptChecker(state.GetContext())};
 
 	auto src_values = args.data[2].Values<int64_t>();
 	auto dst_values = args.data[3].Values<int64_t>();
@@ -605,7 +608,7 @@ void BoundedLengthLanes(BoundedInput &input, BoundedSearchLocalState &state, idx
 	};
 
 	// Exact-length phase: no pruning, visit holds F_level per lane.
-	InterruptChecker interrupt(input.context);
+	auto &interrupt = input.interrupt;
 	bool reached_lower = true;
 	for (int64_t level = 1; level <= lower; level++) {
 		interrupt.Step(NumericCast<idx_t>(v_size));
@@ -673,7 +676,8 @@ static void ShortestPathBoundedFunction(DataChunk &args, ExpressionState &state,
 	uint64_t total_len = 0;
 	for (auto &row : input.rows) {
 		// Run returns at once while the source and bounds are those of the previous row.
-		search.Run(input.context, input.v_size, input.v, input.e, input.edge_ids, row.src, row.lower, row.upper);
+		search.Run(input.context, input.interrupt, input.v_size, input.v, input.e, input.edge_ids, row.src, row.lower,
+		           row.upper);
 		if (!search.Reconstruct(row.dst, input.e, input.edge_ids, output_vector)) {
 			result_writer.SetInvalid(row.row);
 			continue;
@@ -721,8 +725,8 @@ static void IterativeLengthBoundedFunction(DataChunk &args, ExpressionState &sta
 			// A single source: the single-source search is cheaper, and is kept for the next chunk.
 			for (idx_t i = begin; i < end; i++) {
 				auto &row = rows[i];
-				search.Run(input.context, input.v_size, input.v, input.e, input.edge_ids, row.src, row.lower,
-				           row.upper);
+				search.Run(input.context, input.interrupt, input.v_size, input.v, input.e, input.edge_ids, row.src,
+				           row.lower, row.upper);
 				auto length = search.Length(row.dst);
 				if (length < 0) {
 					result_writer.SetInvalid(row.row);

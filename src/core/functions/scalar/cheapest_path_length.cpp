@@ -58,7 +58,8 @@ template <typename T, int16_t lane_limit>
 int16_t TemplatedBatchBellmanFord(CSR *csr, DataChunk &args, int64_t input_size,
                                   const VectorIterator<int64_t> &src_values,
                                   const VectorIterator<int64_t> &target_values, const std::vector<T> &weight_array,
-                                  int16_t result_size, VectorWriter<T> &result_writer, ClientContext &context) {
+                                  int16_t result_size, VectorWriter<T> &result_writer, ClientContext &context,
+                                  InterruptChecker &interrupt) {
 	// dists: per vertex a vector of lane_limit distances
 	DuckPGQMemoryReservation memory(context);
 	memory.Reserve<std::vector<T>>(input_size);
@@ -91,7 +92,6 @@ int16_t TemplatedBatchBellmanFord(CSR *csr, DataChunk &args, int64_t input_size,
 			next.push_back(src);
 		}
 	}
-	InterruptChecker interrupt(context);
 	while (!next.empty()) {
 		interrupt.Step(next.size());
 		std::swap(frontier, next);
@@ -133,32 +133,41 @@ void TemplatedBellmanFord(CSR *csr, DataChunk &args, int64_t input_size, Vector 
 	auto target_values = args.data[3].Values<int64_t>();
 	idx_t result_size = 0;
 	auto result_writer = FlatVector::Writer<T>(result, args.size());
-
+	// One checker for all batches, so that the work of short batches adds up to a check
+	InterruptChecker interrupt(context);
 	while (result_size < args.size()) {
 		if ((args.size() - result_size) / 256 >= 1) {
-			result_size += TemplatedBatchBellmanFord<T, 256>(csr, args, input_size, src_values, target_values,
-			                                                 weight_array, result_size, result_writer, context);
+			result_size +=
+			    TemplatedBatchBellmanFord<T, 256>(csr, args, input_size, src_values, target_values, weight_array,
+			                                      result_size, result_writer, context, interrupt);
 		} else if ((args.size() - result_size) / 128 >= 1) {
-			result_size += TemplatedBatchBellmanFord<T, 128>(csr, args, input_size, src_values, target_values,
-			                                                 weight_array, result_size, result_writer, context);
+			result_size +=
+			    TemplatedBatchBellmanFord<T, 128>(csr, args, input_size, src_values, target_values, weight_array,
+			                                      result_size, result_writer, context, interrupt);
 		} else if ((args.size() - result_size) / 64 >= 1) {
-			result_size += TemplatedBatchBellmanFord<T, 64>(csr, args, input_size, src_values, target_values,
-			                                                weight_array, result_size, result_writer, context);
+			result_size +=
+			    TemplatedBatchBellmanFord<T, 64>(csr, args, input_size, src_values, target_values, weight_array,
+			                                     result_size, result_writer, context, interrupt);
 		} else if ((args.size() - result_size) / 16 >= 1) {
-			result_size += TemplatedBatchBellmanFord<T, 16>(csr, args, input_size, src_values, target_values,
-			                                                weight_array, result_size, result_writer, context);
+			result_size +=
+			    TemplatedBatchBellmanFord<T, 16>(csr, args, input_size, src_values, target_values, weight_array,
+			                                     result_size, result_writer, context, interrupt);
 		} else if ((args.size() - result_size) / 8 >= 1) {
-			result_size += TemplatedBatchBellmanFord<T, 8>(csr, args, input_size, src_values, target_values,
-			                                               weight_array, result_size, result_writer, context);
+			result_size +=
+			    TemplatedBatchBellmanFord<T, 8>(csr, args, input_size, src_values, target_values, weight_array,
+			                                    result_size, result_writer, context, interrupt);
 		} else if ((args.size() - result_size) / 4 >= 1) {
-			result_size += TemplatedBatchBellmanFord<T, 4>(csr, args, input_size, src_values, target_values,
-			                                               weight_array, result_size, result_writer, context);
+			result_size +=
+			    TemplatedBatchBellmanFord<T, 4>(csr, args, input_size, src_values, target_values, weight_array,
+			                                    result_size, result_writer, context, interrupt);
 		} else if ((args.size() - result_size) / 2 >= 1) {
-			result_size += TemplatedBatchBellmanFord<T, 2>(csr, args, input_size, src_values, target_values,
-			                                               weight_array, result_size, result_writer, context);
+			result_size +=
+			    TemplatedBatchBellmanFord<T, 2>(csr, args, input_size, src_values, target_values, weight_array,
+			                                    result_size, result_writer, context, interrupt);
 		} else {
-			result_size += TemplatedBatchBellmanFord<T, 1>(csr, args, input_size, src_values, target_values,
-			                                               weight_array, result_size, result_writer, context);
+			result_size +=
+			    TemplatedBatchBellmanFord<T, 1>(csr, args, input_size, src_values, target_values, weight_array,
+			                                    result_size, result_writer, context, interrupt);
 		}
 	}
 }
