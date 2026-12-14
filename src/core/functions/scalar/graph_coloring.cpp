@@ -15,11 +15,12 @@ namespace duckdb {
 // d, so at most max degree + 1 colours are used. Self loops are ignored. The result does not depend on the order of
 // the neighbour lists, so it is the same for every run and thread count.
 //
-// Every work array is counted against memory_limit before it is allocated.
-namespace {
+// Every work array is counted against memory_limit before it is allocated. The work arrays are unsafe_vectors without
+// bounds checks: every index into them is a vertex id of the CSR or a degree of at most max_degree, so it is in
+// bounds by construction, and the checks sit in the innermost loops.
 
 //! The number of neighbours of vertex u other than u itself
-idx_t Degree(const int64_t *v, const vector<int64_t> &e, idx_t u) {
+static idx_t Degree(const int64_t *v, const vector<int64_t> &e, idx_t u) {
 	idx_t degree = 0;
 	for (auto i = v[u]; i < v[u + 1]; i++) {
 		if (NumericCast<idx_t>(e[NumericCast<idx_t>(i)]) != u) {
@@ -30,8 +31,9 @@ idx_t Degree(const int64_t *v, const vector<int64_t> &e, idx_t u) {
 }
 
 //! The vertices by decreasing degree, ties by increasing rowid, through a counting sort. Sets max_degree.
-unsafe_vector<idx_t> LargestFirstOrder(ClientContext &context, const int64_t *v, const vector<int64_t> &e,
-                                       idx_t vertex_count, DuckPGQMemoryReservation &order_memory, idx_t &max_degree) {
+static unsafe_vector<idx_t> LargestFirstOrder(ClientContext &context, const int64_t *v, const vector<int64_t> &e,
+                                              idx_t vertex_count, DuckPGQMemoryReservation &order_memory,
+                                              idx_t &max_degree) {
 	DuckPGQMemoryReservation memory(context);
 	memory.Reserve(vertex_count * sizeof(idx_t));
 	unsafe_vector<idx_t> degree(vertex_count);
@@ -65,8 +67,8 @@ unsafe_vector<idx_t> LargestFirstOrder(ClientContext &context, const int64_t *v,
 }
 
 //! Writes the colour of every vertex to color, which has vertex_count elements
-void ColorGreedily(ClientContext &context, const int64_t *v, const vector<int64_t> &e, idx_t vertex_count,
-                   vector<int64_t> &color) {
+static void ColorGreedily(ClientContext &context, const int64_t *v, const vector<int64_t> &e, idx_t vertex_count,
+                          vector<int64_t> &color) {
 	D_ASSERT(color.size() == vertex_count);
 	DuckPGQMemoryReservation memory(context);
 	idx_t max_degree;
@@ -93,8 +95,6 @@ void ColorGreedily(ClientContext &context, const int64_t *v, const vector<int64_
 		color[u] = NumericCast<int64_t>(c);
 	}
 }
-
-} // namespace
 
 static void GraphColoringFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
