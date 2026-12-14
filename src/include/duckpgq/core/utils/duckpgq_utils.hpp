@@ -24,7 +24,7 @@ optional_ptr<TableCatalogEntry> TryGetPropertyGraphTableEntry(ClientContext &con
 //! The edge table [edge_label] of the property graph [graph_name] (qualified or not), checked to have the vertex table
 //! [node_label] as its source: the input of a graph algorithm. Throws a BinderException when any of them does not
 //! exist.
-shared_ptr<PropertyGraphTable> ValidateSourceNodeAndEdgeTable(ClientContext &context, const string &graph_name,
+shared_ptr<PropertyGraphTable> ValidateVertexAndEdgeTable(ClientContext &context, const string &graph_name,
                                                               const string &node_label, const string &edge_label);
 //! SELECT of every source vertex's key and [function_name](csr_id, rowid) AS [function_alias], made to depend on the
 //! CSR CTE csr_cte
