@@ -73,7 +73,8 @@ struct AStarHeuristic {
 };
 
 template <class LIST_ENTRY>
-static void ReadHeuristic(const LIST_ENTRY &list, int64_t vertex_count, AStarHeuristic &heuristic) {
+static void ReadHeuristic(ClientContext &context, const LIST_ENTRY &list, int64_t vertex_count,
+                          AStarHeuristic &heuristic) {
 	auto length = list.GetListLength();
 	if (NumericCast<int64_t>(length) != vertex_count) {
 		throw InvalidInputException("astar: the heuristic has %d values for a graph of %d vertices", length,
@@ -82,6 +83,9 @@ static void ReadHeuristic(const LIST_ENTRY &list, int64_t vertex_count, AStarHeu
 	heuristic.memory.Reserve<double>(vertex_count);
 	heuristic.values.reserve(length);
 	for (auto value : list.GetChildValues()) {
+		if (heuristic.values.size() % STANDARD_VECTOR_SIZE == 0) {
+			context.InterruptCheck();
+		}
 		if (!value.IsValid()) {
 			throw InvalidInputException("astar: every vertex needs both coordinates, found a vertex with a NULL one");
 		}
@@ -93,14 +97,15 @@ static void ReadHeuristic(const LIST_ENTRY &list, int64_t vertex_count, AStarHeu
 	}
 }
 
-//! A* answers correctly with a heuristic that no edge undercuts: the estimate of an edge's source may exceed the
-//! estimate of its destination by at most the edge's weight.
+//! A* answers correctly with non-negative weights and a heuristic that no edge undercuts: the estimate of an edge's
+//! source may exceed the estimate of its destination by at most the edge's weight.
 template <class T>
-static void CheckConsistency(ClientContext &context, const CSR &csr, int64_t vertex_count, const vector<T> &weights,
-                             const vector<double> &heuristic) {
+static void CheckWeightsAndConsistency(ClientContext &context, const CSR &csr, int64_t vertex_count,
+                                       const vector<T> &weights, const vector<double> &heuristic) {
 	for (int64_t vertex = 0; vertex < vertex_count; vertex++) {
 		context.InterruptCheck();
 		for (int64_t index = csr.v[vertex]; index < csr.v[vertex + 1]; index++) {
+			CheckNonNegativeWeight(weights[index], ASTAR_NAME);
 			auto gain = heuristic[vertex] - heuristic[csr.e[index]];
 			auto weight = static_cast<double>(weights[index]);
 			if (gain - weight > CONSISTENCY_TOLERANCE * MaxValue(1.0, heuristic[vertex])) {
@@ -195,9 +200,8 @@ static optional<AStarPath<T>> FindPath(ClientContext &context, optional_ptr<CSR>
 		throw InternalException("astar: the CSR has no weight of the expected type for every edge");
 	}
 	AStarHeuristic heuristic(context);
-	ReadHeuristic(heuristic_list, vertex_count, heuristic);
-	CheckNonNegativeWeights(weights, ASTAR_NAME);
-	CheckConsistency(context, *csr, vertex_count, weights, heuristic.values);
+	ReadHeuristic(context, heuristic_list, vertex_count, heuristic);
+	CheckWeightsAndConsistency(context, *csr, vertex_count, weights, heuristic.values);
 	return RunAStar(context, *csr, vertex_count, source, target, weights, heuristic.values, path_memory);
 }
 
@@ -206,8 +210,9 @@ static void ExecuteAStar(ClientContext &context, DuckPGQState &duckpgq_state, co
                          DataChunk &args, Vector &result) {
 	auto sources = args.data[1].Values<int64_t>();
 	auto targets = args.data[2].Values<int64_t>();
+	// The list iterator reads flat and constant lists; a dictionary vector it requires flattened (vector_iterator.hpp).
 	if (args.data[4].GetVectorType() == VectorType::DICTIONARY_VECTOR) {
-		args.data[4].Flatten(args.size());
+		args.data[4].Flatten();
 	}
 	auto heuristics = args.data[4].Values<VectorListType<double>>();
 	auto csr = duckpgq_state.TryGetCSR(info.csr_id);

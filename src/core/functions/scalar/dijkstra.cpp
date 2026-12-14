@@ -76,7 +76,7 @@ static unique_ptr<FunctionData> DijkstraBind(BindScalarFunctionInput &input) {
 template <class T>
 static void RunDijkstra(ClientContext &context, const CSR &csr, int64_t vertex_count, int64_t source,
                         const vector<T> &weights, DijkstraState &state, vector<T> &dist) {
-	CheckNonNegativeWeights(weights, "dijkstra");
+	CheckNonNegativeWeights(context, weights, "dijkstra");
 	state.Allocate(vertex_count, dist);
 	RunWeightedSearch(
 	    context, csr, source, weights, dist, state.reached, "dijkstra", [](int64_t) { return T(0); },

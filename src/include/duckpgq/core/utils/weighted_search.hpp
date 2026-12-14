@@ -20,13 +20,21 @@ namespace duckdb {
 
 //! Throws when a weight is negative or NaN: the searches over weighted CSRs need non-negative edge weights.
 template <class T>
-void CheckNonNegativeWeights(const vector<T> &weights, const char *function_name) {
-	for (auto weight : weights) {
-		// The negated comparison also rejects NaN.
-		if (!(weight >= T(0))) {
-			throw InvalidInputException("%s requires non-negative edge weights, found the weight %s", function_name,
-			                            Value::CreateValue<T>(weight).ToString());
+void CheckNonNegativeWeight(T weight, const char *function_name) {
+	// The negated comparison also rejects NaN.
+	if (!(weight >= T(0))) {
+		throw InvalidInputException("%s requires non-negative edge weights, found the weight %s", function_name,
+		                            Value::CreateValue<T>(weight).ToString());
+	}
+}
+
+template <class T>
+void CheckNonNegativeWeights(ClientContext &context, const vector<T> &weights, const char *function_name) {
+	for (idx_t index = 0; index < weights.size(); index++) {
+		if (index % STANDARD_VECTOR_SIZE == 0) {
+			context.InterruptCheck();
 		}
+		CheckNonNegativeWeight(weights[index], function_name);
 	}
 }
 
