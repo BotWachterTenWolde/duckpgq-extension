@@ -989,12 +989,12 @@ PGQMatchFunction::CreatePathFindingFunction(vector<unique_ptr<PathReference>> &p
 			if (edge_subpath->upper > 1) {
 				// (un)bounded shortest path
 				edge_element = reinterpret_cast<PathElement *>(edge_subpath->path_list[0].get());
-				// Every quantified edge of the path gets its own shortest-path CTE; a second call for the same path
-				// (element_id and path_length of one path, say) reuses it. The endpoint WHERE clauses go into a new
-				// CTE, and otherwise into the main query.
-				auto shortest_path_entry = csrs.shortest_path_ctes.find(edge_element->variable_binding);
+				// Every quantified edge of the path gets its own path relation: the paths of its path mode, or else
+				// a new shortest-path CTE. A second call for the same path (element_id and path_length of one path,
+				// say) reuses it. The endpoint WHERE clauses go into a new CTE, and otherwise into the main query.
+				auto path_relation_entry = csrs.path_relations.find(edge_element->variable_binding);
 				auto &endpoint_conditions =
-				    shortest_path_entry == csrs.shortest_path_ctes.end() ? path_finding_conditions : conditions;
+				    path_relation_entry == csrs.path_relations.end() ? path_finding_conditions : conditions;
 				if (previous_vertex_subpath && previous_vertex_subpath->where_clause) {
 					endpoint_conditions.push_back(std::move(previous_vertex_subpath->where_clause));
 				}
@@ -1004,9 +1004,9 @@ PGQMatchFunction::CreatePathFindingFunction(vector<unique_ptr<PathReference>> &p
 				if (edge_element->match_type == PGQMatchType::MATCH_EDGE_LEFT_RIGHT) {
 					throw NotImplementedException("Cannot do shortest path for edge type %s", "MATCH_EDGE_LEFT_RIGHT");
 				}
-				string shortest_path_cte_name;
-				if (shortest_path_entry != csrs.shortest_path_ctes.end()) {
-					shortest_path_cte_name = shortest_path_entry->second;
+				string path_relation_name;
+				if (path_relation_entry != csrs.path_relations.end()) {
+					path_relation_name = path_relation_entry->second;
 				} else {
 					// A left-pointing edge is searched from the next vertex to the previous one, as in AddPathFinding.
 					const bool reversed = edge_element->match_type == PGQMatchType::MATCH_EDGE_LEFT;
@@ -1017,28 +1017,28 @@ PGQMatchFunction::CreatePathFindingFunction(vector<unique_ptr<PathReference>> &p
 					    edge_element->variable_binding,
 					    reversed ? previous_vertex_element->variable_binding : next_vertex_element->variable_binding,
 					    *edge_subpath);
-					const auto shortest_path_idx = csrs.shortest_path_ctes.size();
-					shortest_path_cte_name = shortest_path_idx == 0
+					const auto shortest_path_idx = csrs.path_relations.size();
+					path_relation_name = shortest_path_idx == 0
 					                             ? string("shortest_path_cte")
 					                             : "shortest_path_cte" + std::to_string(shortest_path_idx);
-					csrs.shortest_path_ctes[edge_element->variable_binding] = shortest_path_cte_name;
-					final_select_node->cte_map.map[Identifier(shortest_path_cte_name)] =
+					csrs.path_relations[edge_element->variable_binding] = path_relation_name;
+					final_select_node->cte_map.map[Identifier(path_relation_name)] =
 					    GenerateShortestPathCTE(pg_table, edge_subpath, previous_vertex_element, next_vertex_element,
 					                            path_finding_conditions, csr);
 					path_finding_conditions.clear();
 					PGQAppendCrossJoin(final_select_node->from_table,
-					                   DuckPGQSQL::ParseFromTableRef(shortest_path_cte_name));
+					                   DuckPGQSQL::ParseFromTableRef(path_relation_name));
 
 					conditions.push_back(make_uniq<ComparisonExpression>(
 					    ExpressionType::COMPARE_EQUAL,
-					    CreateColumnRefExpression(string("src_rowid"), shortest_path_cte_name),
+					    CreateColumnRefExpression(string("src_rowid"), path_relation_name),
 					    CreateColumnRefExpression(string("rowid"), previous_vertex_element->variable_binding)));
 					conditions.push_back(make_uniq<ComparisonExpression>(
 					    ExpressionType::COMPARE_EQUAL,
-					    CreateColumnRefExpression(string("dst_rowid"), shortest_path_cte_name),
+					    CreateColumnRefExpression(string("dst_rowid"), path_relation_name),
 					    CreateColumnRefExpression(string("rowid"), next_vertex_element->variable_binding)));
 				}
-				auto shortest_path_ref = CreateColumnRefExpression(string("path"), shortest_path_cte_name);
+				auto shortest_path_ref = CreateColumnRefExpression(string("path"), path_relation_name);
 				if (!final_list) {
 					final_list = std::move(shortest_path_ref);
 				} else {
@@ -1183,7 +1183,7 @@ void PGQMatchFunction::AddPathFinding(unique_ptr<SelectNode> &select_node,
 	const auto &dst_binding = reversed ? prev_binding : next_binding;
 	const auto &src_table = reversed ? next_table : prev_table;
 	const auto &dst_table = reversed ? prev_table : next_table;
-	if (csrs.shortest_path_ctes.find(edge_binding) != csrs.shortest_path_ctes.end()) {
+	if (csrs.path_relations.find(edge_binding) != csrs.path_relations.end()) {
 		// The relation that provides the path of this edge already applies the quantifier to it.
 		return;
 	}

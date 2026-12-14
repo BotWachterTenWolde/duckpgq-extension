@@ -301,7 +301,7 @@ void ApplyQuantifiedEdgeMode(PathModeContext &context, ModeElement &from, ModeEl
 		                      from_table->main_label, to_table->main_label);
 	}
 
-	auto &paths = context.csrs.shortest_path_ctes;
+	auto &paths = context.csrs.path_relations;
 	const auto paths_alias = "__pgq_paths" + std::to_string(paths.size());
 	paths[edge_element.variable_binding] = paths_alias;
 	PGQAppendCrossJoin(context.select_node->from_table,

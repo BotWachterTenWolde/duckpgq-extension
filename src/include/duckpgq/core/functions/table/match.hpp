@@ -162,8 +162,9 @@ struct PathFindingCSRs {
 	DuckPGQState &state;
 	vector<PathFindingCSR> csrs;
 	//! Edge variable of a quantified edge -> relation with one row per path of the edge (columns path, src_rowid and
-	//! dst_rowid), joined into the main query: the shortest-path CTE of a named path, or the paths a path mode allows
-	case_insensitive_map_t<string> shortest_path_ctes;
+	//! dst_rowid), joined into the main query: the shortest-path CTE of a named path, or the paths a path mode allows.
+	//! A quantified edge with an entry needs no CSR of its own.
+	case_insensitive_map_t<string> path_relations;
 };
 
 //! from_clause CROSS JOIN new_ref, or new_ref when from_clause is empty

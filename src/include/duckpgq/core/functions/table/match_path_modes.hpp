@@ -23,7 +23,7 @@ void PGQCheckPathModeSupport(const PathPattern &path_pattern);
 //! which then translates the rest of the pattern.
 //! - Without a quantified edge, the mode is a condition that the element rowids differ.
 //! - A quantified edge becomes a relation with one row per path the mode allows, registered in
-//!   csrs.shortest_path_ctes, so that the path-finding translation uses it instead of a search over a CSR. Under ANY
+//!   csrs.path_relations, so that the path-finding translation uses it instead of a search over a CSR. Under ANY
 //!   SHORTEST it holds the shortest such path per pair of endpoints, unless the shortest walk that the existing search
 //!   finds always satisfies the mode.
 void PGQApplyPathMode(PathPattern &path_pattern, CreatePropertyGraphInfo &pg_table, unique_ptr<SelectNode> &select_node,
