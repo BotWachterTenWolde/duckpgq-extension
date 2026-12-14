@@ -86,8 +86,9 @@ Headers are under `src/include/`; `src/include/duckpgq/` mirrors the directories
 
 **Connection state** (`src/duckpgq_state.cpp`, `src/include/duckpgq_state.hpp`). `DuckPGQState` is a
 `ClientContextState` registered under `"duckpgq"` and reached only through `GetDuckPGQState(context)`
-(`duckpgq_utils.cpp`), which creates it and runs `EnsureInitialized` (create `__duckpgq_internal`, load the
-persisted graphs). It owns the registry of property graphs (`registered_property_graphs`, keyed by name, with an
+(`duckpgq_utils.cpp`), which creates it and runs `EnsureInitialized` (load the persisted graphs from
+`__duckpgq_internal` if it exists; only `CREATE` and `ALTER PROPERTY GRAPH` create that table, through
+`InitializeInternalTable`, so a read leaves the database unchanged). It owns the registry of property graphs (`registered_property_graphs`, keyed by name, with an
 undo log for the transaction hooks), the hand-over of a parsed DDL statement to its table function
 (`parse_data`), and the CSRs of the running query (`csr_list`, `csr_lock`, `csr_to_delete`, `NextCSRId`). It does
 not translate or validate graphs.
@@ -111,7 +112,9 @@ what the syntax decides; anything that needs the catalog or the graph is checked
   only through `DuckPGQState::StagePropertyGraph`.
 - The `GRAPH_TABLE` translation: `match.cpp` (`PGQMatchFunction`, `VertexEliminationPlanner`, declared in
   `match.hpp`). Entry: `MatchBindReplace`, then `TranslateMatch`. The labels of element patterns written without
-  one are resolved in `match_element_labels.cpp` (`PGQResolveElementLabels`), the first stage split off.
+  one are resolved in `match_element_labels.cpp` (`PGQResolveElementLabels`), the first stage split off;
+  `ELEMENT_ID`, `MATCHNUM` and bare element variables are rewritten in `match_element_rewrite.cpp`
+  (`PGQRewriteMatchFunctions`).
 - Algorithm front ends: `pagerank.cpp`, `weakly_connected_component.cpp`, `strongly_connected_component.cpp`,
   `local_clustering_coefficient.cpp`, `dijkstra.cpp`, each a `bind_replace` that builds SQL; and `pgq_scan.cpp`, the inspection functions `get_csr_v/e/w/ptr` and
   `get_pg_vtablenames/etablenames/vcolnames/ecolnames`.
@@ -143,7 +146,7 @@ substitutions.
 **A graph algorithm.** The kernel is a scalar function in `src/core/functions/scalar/<name>.cpp` with its bind
 data in `src/core/functions/function_data/` (header in `src/include/duckpgq/core/functions/function_data/`), registered in `CoreScalarFunctions`. The user-facing table function
 `<name>(graph, vertex_label, edge_label)` goes in `src/core/functions/table/<name>.cpp`; its `bind_replace` uses
-`ValidateSourceNodeAndEdgeTable` (which finds the graph with `DuckPGQState::GetPropertyGraph` and the tables by
+`ValidateVertexAndEdgeTable` (which finds the graph with `DuckPGQState::GetPropertyGraph` and the tables by
 label), `CreateSelectNode`, `CreateTableFunctionSubquery` and a CSR CTE builder (`CreateDirectedCSRCTE`,
 `CreateUndirectedCSRCTE`), the way `pagerank.cpp` does. Take the CSR id from `DuckPGQState::NextCSRId` and pass it
 to both the CTE builder and `CreateSelectNode`, keep the working state out of the bind data
@@ -260,7 +263,8 @@ Not tracked:
 
 ## 9. Where the code deviates today
 
-- **`match.cpp` is 2,741 lines** and holds every stage of the translation but label resolution; `TranslateMatch` is about 230 lines,
+- **`match.cpp` is 2,551 lines** and holds every stage of the translation but label resolution and the rewrite of
+  element functions; `TranslateMatch` is about 230 lines,
   `CreatePathFindingFunction` about 150, `ProcessPathList` about 120, `PGQExpandLabelDisjunctions` about 115. It
   should be split by stage into files with a shared header, and `TranslateMatch` into named steps:
   cwida/duckpgq-extension#413.

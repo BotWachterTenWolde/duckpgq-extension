@@ -60,23 +60,34 @@ shared_ptr<DuckPGQState> GetDuckPGQState(ClientContext &context, bool throw_not_
 	return state;
 }
 
-shared_ptr<PropertyGraphTable> ValidateSourceNodeAndEdgeTable(ClientContext &context, const string &graph_name,
-                                                              const string &node_label, const string &edge_label) {
-	auto &pg_info = *GetDuckPGQState(context)->GetPropertyGraph(context, QualifiedName::Parse(graph_name));
-	auto source_node_pg_entry = pg_info.GetTableByLabel(node_label, true, true);
-	auto edge_pg_entry = pg_info.GetTableByLabel(edge_label, true, false);
-	if (!edge_pg_entry->IsSourceTable(source_node_pg_entry->table_name)) {
-		throw BinderException("Vertex table %s is not a source of edge table %s", node_label, edge_label);
+static void CheckEdgeEndpoint(const PropertyGraphTable &edge_table, const string &side,
+                              const PropertyGraphTable &endpoint_table, const PropertyGraphTable &vertex_table) {
+	if (endpoint_table.SameTableIdentity(vertex_table)) {
+		return;
 	}
+	throw BinderException("Edge table %s has %s table %s, expected %s", edge_table.table_name.GetIdentifierName(), side,
+	                      endpoint_table.table_name.GetIdentifierName(), vertex_table.table_name.GetIdentifierName());
+}
+
+shared_ptr<PropertyGraphTable> ValidateVertexAndEdgeTable(ClientContext &context, const string &graph_name,
+                                                          const string &node_label, const string &edge_label) {
+	auto &pg_info = *GetDuckPGQState(context)->GetPropertyGraph(context, QualifiedName::Parse(graph_name));
+	auto vertex_pg_entry = pg_info.GetTableByLabel(node_label, true, true);
+	auto edge_pg_entry = pg_info.GetTableByLabel(edge_label, true, false);
+	// The algorithms build the CSR of one vertex table, indexed by its rowid on both ends of an edge
+	CheckEdgeEndpoint(*edge_pg_entry, "source", *edge_pg_entry->source_pg_table, *vertex_pg_entry);
+	CheckEdgeEndpoint(*edge_pg_entry, "destination", *edge_pg_entry->destination_pg_table, *vertex_pg_entry);
 	return edge_pg_entry;
 }
 
 unique_ptr<SelectNode> CreateSelectNode(const shared_ptr<PropertyGraphTable> &edge_pg_entry,
-                                        const string &function_name, const string &function_alias, int32_t csr_id) {
+                                        const string &function_name, const string &function_alias, int32_t csr_id,
+                                        const string &extra_arguments) {
 	std::ostringstream query;
 	query << "SELECT " << DuckPGQSQL::Column(edge_pg_entry->source_pk[0], edge_pg_entry->source_reference) << ", add("
 	      << DuckPGQSQL::Column(string("temp"), string("__x")) << ", " << DuckPGQSQL::Identifier(function_name) << "("
-	      << csr_id << ", " << DuckPGQSQL::Column(string("rowid"), edge_pg_entry->source_reference) << ")) AS "
+	      << csr_id << ", " << DuckPGQSQL::Column(string("rowid"), edge_pg_entry->source_reference)
+	      << (extra_arguments.empty() ? "" : ", " + extra_arguments) << ")) AS "
 	      << DuckPGQSQL::Identifier(function_alias) << " FROM "
 	      << DuckPGQSQL::TableRef(*edge_pg_entry->source_pg_table, edge_pg_entry->source_reference) << " CROSS JOIN "
 	      << DuckPGQSQL::CSRCountTableRef("csr_cte", "__x");
