@@ -4,14 +4,16 @@
 
 namespace duckdb {
 
+//! An infinite weight breaks the search: inf + -inf is NaN, which no candidate improves on, and a distance of -inf
+//! never improves again, so a negative cycle through it would go unnoticed.
 template <class T>
 static void CheckWeights(const vector<T> &weights) {
-	if constexpr (!std::is_floating_point<T>::value) {
-		return;
-	}
-	for (auto weight : weights) {
-		if (Value::IsNan(weight)) {
-			throw InvalidInputException("bellman_ford requires edge weights that are numbers, found the weight NaN");
+	if constexpr (std::is_floating_point<T>::value) {
+		for (auto weight : weights) {
+			if (!Value::IsFinite(weight)) {
+				throw InvalidInputException("bellman_ford requires finite edge weights, found the weight %s",
+				                            Value::DOUBLE(weight).ToString());
+			}
 		}
 	}
 }

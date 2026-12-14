@@ -139,7 +139,7 @@ SELECT count(distance) FROM bellman_ford('pg', 'student', 'know', 'w', 42);
 ----
 Invalid Input Error: bellman_ford: the source vertex does not exist
 
-# NaN is not a weight.
+# NaN and infinity are not weights.
 statement ok
 CREATE TABLE nan_know AS SELECT src, dst, 'NaN'::DOUBLE AS w FROM know;
 
@@ -152,7 +152,36 @@ EDGE TABLES (nan_know SOURCE KEY (src) REFERENCES Student (id)
 statement error
 SELECT * FROM bellman_ford('nan_pg', 'student', 'nan_know', 'w', 0);
 ----
-Invalid Input Error: bellman_ford requires edge weights that are numbers, found the weight NaN
+Invalid Input Error: bellman_ford requires finite edge weights, found the weight nan
+
+# The path 0->1->2 of weights inf and -inf would add up to NaN.
+statement ok
+CREATE TABLE inf_know(src BIGINT, dst BIGINT, w DOUBLE);
+
+statement ok
+INSERT INTO inf_know VALUES (0, 1, 'inf'::DOUBLE), (1, 2, 1);
+
+statement ok
+CREATE PROPERTY GRAPH inf_pg
+VERTEX TABLES (Student)
+EDGE TABLES (inf_know SOURCE KEY (src) REFERENCES Student (id)
+                      DESTINATION KEY (dst) REFERENCES Student (id));
+
+statement error
+SELECT * FROM bellman_ford('inf_pg', 'student', 'inf_know', 'w', 0);
+----
+Invalid Input Error: bellman_ford requires finite edge weights, found the weight inf
+
+statement ok
+UPDATE inf_know SET w = '-inf'::DOUBLE WHERE src = 1;
+
+statement ok
+UPDATE inf_know SET w = 1 WHERE src = 0;
+
+statement error
+SELECT * FROM bellman_ford('inf_pg', 'student', 'inf_know', 'w', 0);
+----
+Invalid Input Error: bellman_ford requires finite edge weights, found the weight -inf
 
 # An integer path length that leaves BIGINT is an error.
 statement ok
@@ -276,19 +305,38 @@ SELECT count(distance), min(distance), max(distance) FROM bellman_ford('ring', '
 ----
 99999	-99998	0
 
-# The CSR and the search state are counted against memory_limit and released at the end of the query.
+# The worklists are counted against memory_limit and released at the end of the query. On 2000000 vertices with 18
+# edges, dijkstra (the same CSR and distance state, no worklists) fits under 48 MB; bellman_ford also reserves its two
+# worklists, 2 * 2000000 * 8 bytes (30.5 MiB), which do not.
 query I
 SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'EXTENSION';
 ----
 0
 
 statement ok
-SET memory_limit = '4MB';
+CREATE TABLE star_v AS SELECT range AS id FROM range(2000000);
+
+statement ok
+CREATE TABLE star_e AS SELECT 0 AS s, range AS d, 1 AS w FROM range(1, 10) UNION ALL SELECT range, 0, 1 FROM range(1, 10);
+
+statement ok
+CREATE PROPERTY GRAPH star
+VERTEX TABLES (star_v)
+EDGE TABLES (star_e SOURCE KEY (s) REFERENCES star_v (id)
+                    DESTINATION KEY (d) REFERENCES star_v (id));
+
+statement ok
+SET memory_limit = '48MB';
+
+query I
+SELECT count(distance) FROM dijkstra('star', 'star_v', 'star_e', 'w', 1);
+----
+10
 
 statement error
-SELECT count(distance) FROM bellman_ford('ring', 'ring_v', 'ring_e', 'w', 1);
+SELECT count(distance) FROM bellman_ford('star', 'star_v', 'star_e', 'w', 1);
 ----
-Out of Memory Error
+Out of Memory Error: failed to reserve memory data of size 30.5 MiB
 
 statement ok
 RESET memory_limit;
