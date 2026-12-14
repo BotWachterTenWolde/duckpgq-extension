@@ -11,8 +11,8 @@ struct SingleSourceCheapestPathFunctionData final : FunctionData {
 	SingleSourceCheapestPathFunctionData(ClientContext &context, string name, int32_t csr_id, bool integer_weights,
 	                                     SingleSourceCheapestPathInfo search,
 	                                     shared_ptr<SingleSourceCheapestPathState> state)
-	    : context(context), name(std::move(name)), csr_id(csr_id), integer_weights(integer_weights), search(search),
-	      state(std::move(state)) {
+	    : context(context), name(std::move(name)), csr_id(csr_id), integer_weights(integer_weights),
+	      search(std::move(search)), state(std::move(state)) {
 	}
 
 	unique_ptr<FunctionData> Copy() const override {

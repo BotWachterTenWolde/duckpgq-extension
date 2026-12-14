@@ -30,7 +30,7 @@ static void RunBellmanFord(ClientContext &context, const CSR &csr, int64_t verte
 	auto &reached = state.reached;
 	// The worklists hold each vertex at most once, as `queued` marks the vertices they hold.
 	DuckPGQMemoryReservation worklist_memory(context);
-	worklist_memory.Reserve<int64_t>(2 * NumericCast<idx_t>(vertex_count));
+	worklist_memory.Reserve<int64_t>(2 * vertex_count);
 	worklist_memory.Reserve(SingleSourceCheapestPathState::BitmapBytes(vertex_count));
 	vector<int64_t> frontier;
 	vector<int64_t> next;
