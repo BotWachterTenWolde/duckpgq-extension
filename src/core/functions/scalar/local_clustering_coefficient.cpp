@@ -40,14 +40,16 @@ static void LocalClusteringCoefficientFunction(DataChunk &args, ExpressionState 
 
 		// Count connections between neighbors
 		int64_t count = 0;
+		int64_t edges_read = 0;
 		for (int64_t offset = v[src_node]; offset < v[src_node + 1]; offset++) {
 			int64_t neighbor = e[offset];
-			interrupt.Step(1 + NumericCast<idx_t>(v[neighbor + 1] - v[neighbor]));
+			edges_read += v[neighbor + 1] - v[neighbor];
 			for (int64_t offset2 = v[neighbor]; offset2 < v[neighbor + 1]; offset2++) {
 				int is_connected = neighbors.test(e[offset2]);
 				count += is_connected; // Add 1 if connected, 0 otherwise
 			}
 		}
+		interrupt.Step(NumericCast<idx_t>(edges_read));
 
 		const float num_edges_float = static_cast<float>(number_of_edges);
 		return static_cast<float>(count) / (num_edges_float * (num_edges_float - 1.0f));
