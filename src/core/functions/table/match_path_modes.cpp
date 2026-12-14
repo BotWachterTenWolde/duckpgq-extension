@@ -167,10 +167,10 @@ string PathModeStepsSQL(const PropertyGraphTable &edge_table, const PathElement 
 	const auto from =
 	    " FROM " + EdgeEndpointsJoinSQL(edge_table, CSRFilteredEdgesSQL(edge_table, edge_alias, edge_filter),
 	                                    edge_alias, source_alias, destination_alias);
-	const auto forward = "SELECT " + edge_rowid + " AS edge, " + source_rowid + " AS from_rowid, " + destination_rowid +
-	                     " AS to_rowid" + from;
-	const auto backward = "SELECT " + edge_rowid + " AS edge, " + destination_rowid + " AS from_rowid, " +
-	                      source_rowid + " AS to_rowid" + from;
+	auto forward = "SELECT " + edge_rowid + " AS edge, " + source_rowid + " AS from_rowid, " + destination_rowid +
+	               " AS to_rowid" + from;
+	auto backward = "SELECT " + edge_rowid + " AS edge, " + destination_rowid + " AS from_rowid, " + source_rowid +
+	                " AS to_rowid" + from;
 	switch (edge.match_type) {
 	case PGQMatchType::MATCH_EDGE_RIGHT:
 		return forward;
