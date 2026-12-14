@@ -2,6 +2,7 @@
 #include "duckpgq/core/functions/table/match.hpp"
 #include "duckpgq/core/functions/table/match_element_labels.hpp"
 #include "duckpgq/core/functions/table/match_element_rewrite.hpp"
+#include "duckpgq/core/functions/table/match_path_modes.hpp"
 #include "duckpgq/core/parser/duckpgq_grammar.hpp"
 
 #include "duckpgq/core/utils/duckpgq_sql.hpp"
@@ -117,38 +118,6 @@ static void PGQAppendOptionalSegment(OptionalMatchSegment &segment, unique_ptr<T
 	join->right = std::move(right);
 	join->condition = PGQMatchFunction::CreateWhereClause(outer_conditions);
 	from_clause = std::move(join);
-}
-
-static void PGQCheckPathModeSupport(const PathReference &path_reference, bool shortest);
-
-static void PGQCheckPathModeSupport(const PathPattern &path_pattern) {
-	if (path_pattern.all && path_pattern.shortest) {
-		throw NotImplementedException("ALL SHORTEST has not been implemented yet.");
-	}
-	if (path_pattern.topk) {
-		throw NotImplementedException("TopK has not been implemented yet.");
-	}
-	for (auto &path_reference : path_pattern.path_elements) {
-		PGQCheckPathModeSupport(*path_reference, path_pattern.shortest);
-	}
-}
-
-static void PGQCheckPathModeSupport(const PathReference &path_reference, bool shortest) {
-	if (path_reference.path_reference_type != PGQPathReferenceType::SUBPATH) {
-		return;
-	}
-	auto &subpath = reinterpret_cast<const SubPath &>(path_reference);
-	if (subpath.path_mode != PGQPathMode::NONE && subpath.path_mode != PGQPathMode::WALK) {
-		throw NotImplementedException("Path modes other than WALK have not been implemented yet.");
-	}
-	if (!shortest && subpath.upper == NumericLimits<int64_t>::Maximum() &&
-	    (subpath.path_mode == PGQPathMode::NONE || subpath.path_mode == PGQPathMode::WALK)) {
-		throw ConstraintException("ALL unbounded with path mode WALK is not possible as this could lead to infinite "
-		                          "results. Consider specifying an upper bound or path mode other than WALK");
-	}
-	for (auto &child : subpath.path_list) {
-		PGQCheckPathModeSupport(*child, shortest);
-	}
 }
 
 static void PGQNormalizeGraphElementRefs(unique_ptr<ParsedExpression> &expression,
@@ -1966,6 +1935,7 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 
 	for (idx_t idx_i = 0; idx_i < ref->path_patterns.size(); idx_i++) {
 		auto &path_pattern = ref->path_patterns[idx_i];
+		PGQApplyPathMode(*path_pattern, *pg_table, final_select_node, conditions, vertex_joins, csrs);
 		// Check if the element is PathElement or a Subpath with potentially many
 		// items
 		ProcessPathList(path_pattern->path_elements, conditions, final_select_node, alias_map, *pg_table,

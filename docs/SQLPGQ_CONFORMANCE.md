@@ -53,7 +53,7 @@ grammar, rejected by the binder with a clear error), **no**.
 | G005 | Path search prefix in a path pattern | partial | See selectors |
 | G006, G007 | `KEEP` | no | |
 | G010 | `WALK` | yes | |
-| G011 to G013 | `TRAIL`, `SIMPLE`, `ACYCLIC` | parse | Need path enumeration |
+| G011 to G013 | `TRAIL`, `SIMPLE`, `ACYCLIC` | partial | A path pattern without a quantified edge gets the condition that its edges (TRAIL) or vertices differ. A single quantified edge over an edge table within one vertex table is enumerated by a recursive CTE, one row per path, with any bounds, also unbounded. `ANY SHORTEST` with a mode uses the breadth-first search when the shortest walk satisfies the mode (lower bound 0, or 1 unless the mode is TRAIL and the edge undirected; ACYCLIC drops the cycle from a vertex to itself), otherwise the shortest enumerated path, whose cost grows exponentially with the path length. Not implemented: a quantified edge with further edges in the path pattern, a quantified edge between two vertex tables, a quantified `<->`, `?`, `{0,0}` and `{0,1}` under a mode, and TRAIL over an undirected edge pattern next to another edge pattern of the same table |
 | G014 | `PATH` / `PATHS` keywords | no | |
 | G015 | `ALL` path search | partial | Single-edge patterns are correct. With a quantifier the result is one row per endpoint pair that some walk within the bounds connects |
 | G016 | `ANY [k]` | no | |
@@ -81,6 +81,7 @@ grammar, rejected by the binder with a clear error), **no**.
 
 Most recent first. Each entry names the commit's scope and the feature IDs it touched.
 
+- The path modes `TRAIL`, `SIMPLE` and `ACYCLIC` (10.5, G011 to G013; issue #416), alone and under `ANY SHORTEST`. A quantified edge under a mode yields one row per path the mode allows, and an unbounded quantifier is accepted under a mode. Adds `G011_trail.test`, `G012_simple.test` and `G013_acyclic.test`.
 - A bare element variable named like a column of an element table, `(x:Thing) ... COLUMNS (x)` with a column `x`, was an ambiguous column or silently that column; it is now always the whole element, a struct of its row, in `COLUMNS`, `WHERE` and element-local `WHERE` (6.5, G090; issue #410). Extends `G090_property_reference.test`.
 - A vertex pattern without a label, `(a:Person)-[w:WorksAt]->(c)`, binds to the vertex table that the labelled edges next to it can end at, in a graph with several vertex tables (10.6, G040; issue #441). No fitting table, or more than one, is a binder error naming the edges; in a label disjunction, a combination without a fitting table is left out. Extends `G040_anonymous_elements.test`.
 

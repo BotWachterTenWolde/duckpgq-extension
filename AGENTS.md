@@ -116,7 +116,8 @@ what the syntax decides; anything that needs the catalog or the graph is checked
   `match.hpp`). Entry: `MatchBindReplace`, then `TranslateMatch`. The labels of element patterns written without
   one are resolved in `match_element_labels.cpp` (`PGQResolveElementLabels`), the first stage split off;
   `ELEMENT_ID`, `MATCHNUM` and bare element variables are rewritten in `match_element_rewrite.cpp`
-  (`PGQRewriteMatchFunctions`).
+  (`PGQRewriteMatchFunctions`); the path modes `TRAIL`, `SIMPLE` and `ACYCLIC` are applied in `match_path_modes.cpp`
+  (`PGQApplyPathMode`, which enumerates the paths of a quantified edge in a recursive CTE).
 - Algorithm front ends: `pagerank.cpp`, `weakly_connected_component.cpp`, `strongly_connected_component.cpp`,
   `local_clustering_coefficient.cpp`, `dijkstra.cpp`, each a `bind_replace` that builds SQL; and `pgq_scan.cpp`, the inspection functions `get_csr_v/e/w/ptr` and
   `get_pg_vtablenames/etablenames/vcolnames/ecolnames`.
