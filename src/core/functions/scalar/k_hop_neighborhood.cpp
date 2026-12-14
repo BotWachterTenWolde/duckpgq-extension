@@ -6,6 +6,7 @@
 #include "duckpgq/core/utils/duckpgq_bitmap.hpp"
 #include <duckpgq/core/functions/scalar.hpp>
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
+#include <duckpgq/core/utils/interrupt_checker.hpp>
 #include <duckpgq/core/utils/memory_reservation.hpp>
 
 namespace duckdb {
@@ -60,7 +61,8 @@ private:
 };
 
 //! Breadth-first search from source that stops after k levels. A CSR without edges (an empty edge table) has no edges.
-static void SearchKHops(ClientContext &context, CSR &csr, int64_t source, int64_t k, KHopNeighborhood &result) {
+static void SearchKHops(ClientContext &context, InterruptChecker &interrupt, CSR &csr, int64_t source, int64_t k,
+                        KHopNeighborhood &result) {
 	result.Add(source, 0);
 	if (!csr.initialized_e || k == 0) {
 		return;
@@ -72,12 +74,12 @@ static void SearchKHops(ClientContext &context, CSR &csr, int64_t source, int64_
 	visited.set(NumericCast<idx_t>(source));
 	// Vertices are appended level by level, so the frontier is the range of the last level.
 	for (idx_t index = 0; index < result.vertices.size(); index++) {
-		context.InterruptCheck();
 		auto distance = result.hops[index];
 		if (distance == k) {
 			break;
 		}
 		auto vertex = result.vertices[index];
+		interrupt.Step(1 + NumericCast<idx_t>(csr.v[vertex + 1] - csr.v[vertex]));
 		for (int64_t edge = csr.v[vertex]; edge < csr.v[vertex + 1]; edge++) {
 			auto neighbour = csr.e[NumericCast<idx_t>(edge)];
 			if (visited.test(NumericCast<idx_t>(neighbour))) {
@@ -101,6 +103,8 @@ static void KHopNeighborhoodFunction(DataChunk &args, ExpressionState &state, Ve
 	auto source_values = args.data[1].Values<int64_t>();
 	auto k_values = args.data[2].Values<int64_t>();
 	auto writer = FlatVector::Writer<VectorListType<VectorStructType<int64_t, int64_t>>>(result, args.size());
+	// One checker for all rows, so that many searches smaller than its check interval still add up to a check.
+	InterruptChecker interrupt(context);
 	for (idx_t row = 0; row < args.size(); row++) {
 		auto source = source_values[row];
 		auto k = k_values[row];
@@ -120,7 +124,7 @@ static void KHopNeighborhoodFunction(DataChunk &args, ExpressionState &state, Ve
 			                            source.GetValue());
 		}
 		KHopNeighborhood neighborhood(context);
-		SearchKHops(context, *csr, source.GetValue(), k.GetValue(), neighborhood);
+		SearchKHops(context, interrupt, *csr, source.GetValue(), k.GetValue(), neighborhood);
 		idx_t index = 0;
 		for (auto &element : writer.WriteList(neighborhood.vertices.size())) {
 			element.WriteValue([&](auto &vertex_writer, auto &hops_writer) {

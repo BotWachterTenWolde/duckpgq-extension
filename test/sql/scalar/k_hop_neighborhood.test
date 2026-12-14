@@ -172,7 +172,7 @@ EDGE TABLES (studies SOURCE KEY (student) REFERENCES Student (id)
 statement error
 SELECT * FROM k_hop_neighborhood('pg2', 'student', 'studies', 10, 1);
 ----
-k_hop_neighborhood: edge table studies connects two different vertex tables
+Binder Error: Edge table studies has destination table School, expected Student
 
 # Without edges every source reaches only itself.
 statement ok
