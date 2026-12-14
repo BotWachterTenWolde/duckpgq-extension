@@ -1,6 +1,8 @@
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckpgq/common.hpp"
 #include "duckpgq/core/functions/function_data/k_core_function_data.hpp"
+#include "duckpgq/core/utils/compressed_sparse_row.hpp"
 #include "duckpgq/core/utils/duckpgq_utils.hpp"
 
 #include <duckpgq/core/functions/scalar.hpp>
@@ -11,9 +13,12 @@ namespace duckdb {
 // (O(n + m)): vertices are processed in order of their remaining degree, and processing a vertex lowers the
 // remaining degree of each neighbour that still has a higher one. The degree a vertex has when it is processed is its
 // core number. A self-loop is not a neighbour. The undirected CSR holds each neighbour of a vertex once, so parallel
-// edges and the two directions of a pair are already merged.
-static void ComputeCoreNumbers(const std::atomic<int64_t> *v, const vector<int64_t> &e, int64_t n,
-                               vector<int64_t> &deg) {
+// edges and the two directions of a pair are already merged. deg is counted against memory in deg_memory.
+static void ComputeCoreNumbers(ClientContext &context, const CSR &csr, int64_t n, vector<int64_t> &deg,
+                               DuckPGQMemoryReservation &deg_memory) {
+	const auto &v = csr.v;
+	const auto &e = csr.e;
+	deg_memory.Reserve<int64_t>(n);
 	deg.assign(n, 0);
 	int64_t max_degree = 0;
 	for (int64_t i = 0; i < n; i++) {
@@ -27,6 +32,9 @@ static void ComputeCoreNumbers(const std::atomic<int64_t> *v, const vector<int64
 		max_degree = MaxValue(max_degree, d);
 	}
 
+	// The bytes of bin, vert and pos, released when the decomposition ends.
+	DuckPGQMemoryReservation work_memory(context);
+	work_memory.Reserve<int64_t>(max_degree + 1 + 2 * n);
 	// bin[d]: first position in `vert` of the vertices with remaining degree d.
 	vector<int64_t> bin(max_degree + 1, 0);
 	for (int64_t i = 0; i < n; i++) {
@@ -51,6 +59,7 @@ static void ComputeCoreNumbers(const std::atomic<int64_t> *v, const vector<int64
 	bin[0] = 0;
 
 	for (int64_t i = 0; i < n; i++) {
+		context.InterruptCheck();
 		int64_t vertex = vert[i];
 		for (int64_t offset = v[vertex]; offset < v[vertex + 1]; offset++) {
 			int64_t u = e[offset];
@@ -93,33 +102,19 @@ static void KCoreFunction(DataChunk &args, ExpressionState &state, Vector &resul
 	if (!info.computed) {
 		std::lock_guard<std::mutex> guard(info.k_core_lock);
 		if (!info.computed) {
-			ComputeCoreNumbers(csr.v, csr.e, n, info.core_numbers);
+			ComputeCoreNumbers(info.context, csr, n, info.core_numbers, info.memory);
 			info.computed = true;
 		}
 	}
 
-	auto &src = args.data[1];
-	UnifiedVectorFormat vdata_src;
-	src.ToUnifiedFormat(vdata_src);
-	auto src_data = reinterpret_cast<const int64_t *>(vdata_src.data);
-
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	auto result_data = FlatVector::GetDataMutable<int64_t>(result);
-	auto &result_validity = FlatVector::ValidityMutable(result);
-
-	for (idx_t i = 0; i < args.size(); i++) {
-		auto src_sel = vdata_src.sel->get_index(i);
-		if (!vdata_src.validity.RowIsValid(src_sel)) {
-			result_validity.SetInvalid(i);
-			continue;
-		}
-		int64_t src_node = src_data[src_sel];
-		if (src_node >= 0 && src_node < n) {
-			result_data[i] = info.core_numbers[src_node];
-		} else {
-			result_validity.SetInvalid(i);
-		}
-	}
+	const auto &core_numbers = info.core_numbers;
+	UnaryExecutor::Execute<int64_t, int64_t>(args.data[1], result, args.size(),
+	                                         [&](int64_t vertex) -> optional<int64_t> {
+		                                         if (vertex < 0 || vertex >= n) {
+			                                         return nullopt;
+		                                         }
+		                                         return core_numbers[vertex];
+	                                         });
 	duckpgq_state->csr_to_delete.insert(info.csr_id);
 }
 

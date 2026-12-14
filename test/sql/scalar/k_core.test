@@ -142,6 +142,51 @@ FROM k_core('g_empty', 'v', 'no_edges');
 ----
 Constraint Error: CSR not found. Is the graph populated?
 
+# The working arrays of the decomposition are counted against memory_limit and released at the end of the query.
+# With two million vertices they need about 30 MiB on top of the CSR, which weakly_connected_component builds alike.
+statement ok
+CREATE TABLE big_v AS SELECT range AS id FROM range(2000000);
+
+statement ok
+CREATE TABLE big_e AS SELECT range AS s, range + 1 AS d FROM range(10);
+
+statement ok
+CREATE PROPERTY GRAPH big VERTEX TABLES (big_v) EDGE TABLES (big_e SOURCE KEY (s) REFERENCES big_v (id) DESTINATION KEY (d) REFERENCES big_v (id));
+
+query II
+SELECT max(core_number), sum(core_number) FROM k_core('big', 'big_v', 'big_e');
+----
+1	11
+
+query I
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'EXTENSION';
+----
+0
+
+statement ok
+SET memory_limit = '50MB';
+
+query I
+SELECT count(componentid) FROM weakly_connected_component('big', 'big_v', 'big_e');
+----
+2000000
+
+statement error
+SELECT max(core_number) FROM k_core('big', 'big_v', 'big_e');
+----
+Out of Memory Error: failed to reserve memory
+
+statement ok
+RESET memory_limit;
+
+query I
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'EXTENSION';
+----
+0
+
+statement ok
+DROP PROPERTY GRAPH big;
+
 # Errors
 statement error
 FROM k_core('doesnotexist', 'Person', 'Knows');

@@ -7,7 +7,7 @@
 namespace duckdb {
 
 KCoreFunctionData::KCoreFunctionData(ClientContext &context, int32_t csr_id)
-    : context(context), csr_id(csr_id), computed(false) {
+    : context(context), csr_id(csr_id), computed(false), memory(context) {
 }
 
 unique_ptr<FunctionData> KCoreFunctionData::KCoreBind(BindScalarFunctionInput &input) {
