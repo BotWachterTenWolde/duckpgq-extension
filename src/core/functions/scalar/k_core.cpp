@@ -1,9 +1,9 @@
-#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckpgq/common.hpp"
 #include "duckpgq/core/functions/function_data/k_core_function_data.hpp"
 #include "duckpgq/core/utils/compressed_sparse_row.hpp"
 #include "duckpgq/core/utils/duckpgq_utils.hpp"
+#include "duckpgq/core/utils/interrupt_checker.hpp"
 
 #include <duckpgq/core/functions/scalar.hpp>
 
@@ -58,9 +58,10 @@ static void ComputeCoreNumbers(ClientContext &context, const CSR &csr, int64_t n
 	}
 	bin[0] = 0;
 
+	InterruptChecker interrupt(context);
 	for (int64_t i = 0; i < n; i++) {
-		context.InterruptCheck();
 		int64_t vertex = vert[i];
+		interrupt.Step(1 + NumericCast<idx_t>(v[vertex + 1] - v[vertex]));
 		for (int64_t offset = v[vertex]; offset < v[vertex + 1]; offset++) {
 			int64_t u = e[offset];
 			if (u == vertex || deg[u] <= deg[vertex]) {
@@ -107,14 +108,7 @@ static void KCoreFunction(DataChunk &args, ExpressionState &state, Vector &resul
 		}
 	}
 
-	const auto &core_numbers = info.core_numbers;
-	UnaryExecutor::Execute<int64_t, int64_t>(args.data[1], result, args.size(),
-	                                         [&](int64_t vertex) -> optional<int64_t> {
-		                                         if (vertex < 0 || vertex >= n) {
-			                                         return nullopt;
-		                                         }
-		                                         return core_numbers[vertex];
-	                                         });
+	LookUpVertexValues(args.data[1], args.size(), info.core_numbers, result);
 	duckpgq_state->csr_to_delete.insert(info.csr_id);
 }
 

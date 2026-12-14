@@ -3,6 +3,7 @@
 #include "duckpgq/core/functions/function_data/local_clustering_coefficient_function_data.hpp"
 #include "duckpgq/core/utils/duckpgq_bitmap.hpp"
 #include "duckpgq/core/utils/duckpgq_utils.hpp"
+#include <duckpgq/core/utils/interrupt_checker.hpp>
 
 #include <duckpgq/core/functions/scalar.hpp>
 
@@ -24,29 +25,13 @@ static void LocalClusteringCoefficientFunction(DataChunk &args, ExpressionState 
 	int64_t *v = reinterpret_cast<int64_t *>(duckpgq_state->csr_list[info.csr_id]->v);
 	vector<int64_t> &e = duckpgq_state->csr_list[info.csr_id]->e;
 	size_t v_size = duckpgq_state->csr_list[info.csr_id]->vsize;
-	// get src and dst vectors for searches
-	auto &src = args.data[1];
-	UnifiedVectorFormat vdata_src;
-	src.ToUnifiedFormat(vdata_src);
-	auto src_data = reinterpret_cast<const int64_t *>(vdata_src.data);
-
-	ValidityMask &result_validity = FlatVector::ValidityMutable(result);
-	// create result vector
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	auto result_data = FlatVector::GetDataMutable<float>(result);
-
 	DuckPGQBitmap neighbors(v_size);
+	InterruptChecker interrupt(state.GetContext());
 
-	for (idx_t n = 0; n < args.size(); n++) {
-		auto src_sel = vdata_src.sel->get_index(n);
-		if (!vdata_src.validity.RowIsValid(src_sel)) {
-			result_validity.SetInvalid(n);
-		}
-		int64_t src_node = src_data[src_sel];
+	UnaryExecutor::Execute<int64_t, float>(args.data[1], result, args.size(), [&](int64_t src_node) {
 		int64_t number_of_edges = v[src_node + 1] - v[src_node];
 		if (number_of_edges < 2) {
-			result_data[n] = static_cast<float>(0.0);
-			continue;
+			return static_cast<float>(0.0);
 		}
 		neighbors.reset();
 		for (int64_t offset = v[src_node]; offset < v[src_node + 1]; offset++) {
@@ -55,19 +40,20 @@ static void LocalClusteringCoefficientFunction(DataChunk &args, ExpressionState 
 
 		// Count connections between neighbors
 		int64_t count = 0;
+		int64_t edges_read = 0;
 		for (int64_t offset = v[src_node]; offset < v[src_node + 1]; offset++) {
 			int64_t neighbor = e[offset];
+			edges_read += v[neighbor + 1] - v[neighbor];
 			for (int64_t offset2 = v[neighbor]; offset2 < v[neighbor + 1]; offset2++) {
 				int is_connected = neighbors.test(e[offset2]);
 				count += is_connected; // Add 1 if connected, 0 otherwise
 			}
 		}
+		interrupt.Step(NumericCast<idx_t>(edges_read));
 
 		const float num_edges_float = static_cast<float>(number_of_edges);
-		float local_result = static_cast<float>(count) / (num_edges_float * (num_edges_float - 1.0f));
-
-		result_data[n] = local_result;
-	}
+		return static_cast<float>(count) / (num_edges_float * (num_edges_float - 1.0f));
+	});
 	duckpgq_state->csr_to_delete.insert(info.csr_id);
 }
 

@@ -124,7 +124,7 @@ Exact label 'know' found, but it is not a vertex table
 statement error
 SELECT * FROM dijkstra('nopg', 'student', 'know', 'w', 0);
 ----
-Property graph nopg not found
+Binder Error: Property graph nopg does not exist
 
 # Negative weights are rejected instead of giving a wrong answer.
 statement ok
@@ -242,7 +242,7 @@ EDGE TABLES (lives SOURCE KEY (pid) REFERENCES person (id)
 statement error
 SELECT * FROM dijkstra('mixed', 'person', 'lives', 'years', 1);
 ----
-edge table lives connects two different vertex tables
+Binder Error: Edge table lives has destination table city, expected person
 
 # A chain of 200000 vertices with edges i->i+1 of weight 2 and i->i+2 of weight 3: the cheapest way to k takes
 # k // 2 long steps and k % 2 short ones.

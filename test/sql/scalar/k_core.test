@@ -62,6 +62,19 @@ SELECT id, core_number FROM k_core('g_rev', 'Person', 'Knows') ORDER BY id;
 5	2
 6	1
 
+# Each k_core of a query builds its own CSR, also next to another algorithm.
+query IIII
+SELECT id, a.core_number, b.core_number, w.componentId IS NOT NULL
+FROM k_core('g', 'Person', 'Knows') a JOIN k_core('g_rev', 'Person', 'Knows') b USING (id)
+JOIN weakly_connected_component('g', 'Person', 'Knows') w USING (id) ORDER BY id;
+----
+1	2	2	true
+2	2	2	true
+3	2	2	true
+4	2	2	true
+5	2	2	true
+6	1	1	true
+
 # A clique of four vertices has core number 3; a path attached to it, and a separate path, have core number 1;
 # a vertex without edges has core number 0.
 statement ok
@@ -191,14 +204,14 @@ DROP PROPERTY GRAPH big;
 statement error
 FROM k_core('doesnotexist', 'Person', 'Knows');
 ----
-Invalid Error: Property graph doesnotexist not found
+Binder Error: Property graph doesnotexist does not exist
 
 statement error
 FROM k_core('g', 'Knows', 'Knows');
 ----
-Invalid Error: Exact label 'knows' found, but it is not a vertex table.
+Binder Error: Exact label 'knows' found, but it is not a vertex table.
 
 statement error
 FROM k_core('g', 'Person', 'Person');
 ----
-Invalid Error: Exact label 'person' found, but it is not a edge table.
+Binder Error: Exact label 'person' found, but it is not a edge table.

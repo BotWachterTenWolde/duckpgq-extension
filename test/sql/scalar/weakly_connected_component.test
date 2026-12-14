@@ -180,7 +180,7 @@ select count(distinct componentId) as c from weakly_connected_component(pg_large
 statement error
 select id, componentId from weakly_connected_component(non_existent_graph, student, know);
 ----
-Invalid Error: Property graph non_existent_graph not found
+Binder Error: Property graph non_existent_graph does not exist
 
 statement error
 CREATE PROPERTY GRAPH pg_no_vertex_table
@@ -194,7 +194,7 @@ Parser Error: syntax error at or near "EDGE"
 statement error
 select id, componentId from weakly_connected_component(pg_no_vertex_table, non_existent_vertex, know);
 ----
-Invalid Error: Property graph pg_no_vertex_table not found
+Binder Error: Property graph pg_no_vertex_table does not exist
 
 statement ok
 CREATE OR REPLACE TABLE Student(id BIGINT, name VARCHAR);
@@ -209,7 +209,7 @@ VERTEX TABLES (
 statement error
 select id, componentId from weakly_connected_component(pg_no_edge_table, student, non_existent_edge);
 ----
-Invalid Error: Label 'non_existent_edge' not found in the property graph for a edge table.
+Binder Error: Label 'non_existent_edge' not found in the property graph for a edge table.
 
 statement ok
 import database 'data/SNB0.003';
@@ -267,32 +267,83 @@ CREATE OR REPLACE PROPERTY GRAPH my_graph
 statement error
 SELECT * FROM weakly_connected_component(my_graph, nodes, edges);
 ----
-Invalid Error: Table 'edges' found in the property graph, but does not have the correct label. Did you mean the label 'knows' instead?
+Binder Error: Table 'edges' found in the property graph, but does not have the correct label. Did you mean the label 'knows' instead?
 
 statement error
 SELECT * FROM weakly_connected_component(my_graph, nodes, kows);
 ----
-Invalid Error: Label 'kows' not found. Did you mean the edge label 'knows'?
+Binder Error: Label 'kows' not found. Did you mean the edge label 'knows'?
 
 statement error
 SELECT * FROM weakly_connected_component(my_graph, knows, knows);
 ----
-Invalid Error: Exact label 'knows' found, but it is not a vertex table.
+Binder Error: Exact label 'knows' found, but it is not a vertex table.
 
 statement error
 SELECT * FROM weakly_connected_component(my_graph, no, knows);
 ----
-Invalid Error: Label 'no' not found. Did you mean the vertex label 'nodes'?
+Binder Error: Label 'no' not found. Did you mean the vertex label 'nodes'?
 
 statement error
 SELECT * FROM weakly_connected_component(my_graph, qaaaaaa, knows);
 ----
-Invalid Error: Label 'qaaaaaa' not found. Did you mean the vertex label 'nodes'?
+Binder Error: Label 'qaaaaaa' not found. Did you mean the vertex label 'nodes'?
 
 statement error
 SELECT * FROM weakly_connected_component(my_graph, thisisadifferent, knows);
 ----
-Invalid Error: Label 'thisisadifferent' not found. Did you mean the vertex label 'thisisadifferenttablelabel'?
+Binder Error: Label 'thisisadifferent' not found. Did you mean the vertex label 'thisisadifferenttablelabel'?
+
+# An edge table whose destination is another vertex table is refused at bind time, given with either label
+# (cwida/duckpgq-extension#425). First with fewer destination rows than source rows, then with more.
+statement ok
+CREATE TABLE het_person(id INT PRIMARY KEY, name VARCHAR);
+
+statement ok
+INSERT INTO het_person VALUES (1,'Ann'),(2,'Bob'),(3,'Cy'),(4,'Di'),(5,'Ed');
+
+statement ok
+CREATE TABLE het_city(id INT PRIMARY KEY, name VARCHAR);
+
+statement ok
+INSERT INTO het_city VALUES (100,'Ams'),(101,'Utr');
+
+statement ok
+CREATE TABLE het_lives(pid INT, cid INT);
+
+statement ok
+INSERT INTO het_lives VALUES (1,100),(2,100),(3,101),(4,101),(5,100);
+
+statement ok
+CREATE PROPERTY GRAPH het_pg VERTEX TABLES (het_person LABEL Person, het_city LABEL City)
+EDGE TABLES (het_lives SOURCE KEY (pid) REFERENCES het_person (id)
+                       DESTINATION KEY (cid) REFERENCES het_city (id) LABEL LivesIn);
+
+statement error
+FROM weakly_connected_component('het_pg', 'Person', 'LivesIn');
+----
+Binder Error: Edge table het_lives has destination table het_city, expected het_person
+
+statement error
+FROM weakly_connected_component('het_pg', 'City', 'LivesIn');
+----
+Binder Error: Edge table het_lives has source table het_person, expected het_city
+
+statement ok
+INSERT INTO het_city SELECT 102 + i, 'c' || i FROM range(5) t(i);
+
+statement ok
+INSERT INTO het_lives VALUES (1,106),(2,105);
+
+statement error
+FROM weakly_connected_component('het_pg', 'Person', 'LivesIn');
+----
+Binder Error: Edge table het_lives has destination table het_city, expected het_person
+
+statement error
+FROM weakly_connected_component('het_pg', 'City', 'LivesIn');
+----
+Binder Error: Edge table het_lives has source table het_person, expected het_city
 
 # statement ok
 # create or replace table nodes as select unnest(generate_series(0, 5_000)) as id;

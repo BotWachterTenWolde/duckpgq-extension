@@ -3,14 +3,15 @@
 #include <duckpgq/core/functions/function_data/strongly_connected_component_function_data.hpp>
 #include <duckpgq/core/functions/scalar.hpp>
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
+#include <duckpgq/core/utils/interrupt_checker.hpp>
 
 namespace duckdb {
 
 // Tarjan's algorithm over the directed CSR, iterative so that a long path does not overflow the call stack.
 // v holds vertex_count + 1 offsets: the outgoing edges of vertex i are e[v[i]] .. e[v[i + 1] - 1].
 // Fills component[i] with the lowest vertex id of the strongly connected component of i.
-static void ComputeStronglyConnectedComponents(const int64_t *v, const vector<int64_t> &e, int64_t vertex_count,
-                                               vector<int64_t> &component) {
+static void ComputeStronglyConnectedComponents(ClientContext &context, const int64_t *v, const vector<int64_t> &e,
+                                               int64_t vertex_count, vector<int64_t> &component) {
 	constexpr int64_t UNVISITED = -1;
 	vector<int64_t> index(vertex_count, UNVISITED);
 	vector<int64_t> lowlink(vertex_count, 0);
@@ -20,6 +21,7 @@ static void ComputeStronglyConnectedComponents(const int64_t *v, const vector<in
 	vector<std::pair<int64_t, int64_t>> call_stack;
 	component.assign(vertex_count, UNVISITED);
 	int64_t next_index = 0;
+	InterruptChecker interrupt(context);
 
 	for (int64_t root = 0; root < vertex_count; root++) {
 		if (index[root] != UNVISITED) {
@@ -31,6 +33,7 @@ static void ComputeStronglyConnectedComponents(const int64_t *v, const vector<in
 		call_stack.emplace_back(root, v[root]);
 
 		while (!call_stack.empty()) {
+			interrupt.Step();
 			auto &frame = call_stack.back();
 			int64_t node = frame.first;
 			if (frame.second < v[node + 1]) {
@@ -90,8 +93,8 @@ static void StronglyConnectedComponentFunction(DataChunk &args, ExpressionState 
 		std::lock_guard<std::mutex> guard(info.scc_lock);
 		if (!info.computed) {
 			if (csr.initialized_e) {
-				ComputeStronglyConnectedComponents(reinterpret_cast<int64_t *>(csr.v), csr.e, vertex_count,
-				                                   info.component);
+				ComputeStronglyConnectedComponents(state.GetContext(), reinterpret_cast<int64_t *>(csr.v), csr.e,
+				                                   vertex_count, info.component);
 			} else {
 				// create_csr_edge runs once per edge, so an edge table without rows leaves e uninitialized: every
 				// vertex is a component of its own
@@ -104,27 +107,12 @@ static void StronglyConnectedComponentFunction(DataChunk &args, ExpressionState 
 		}
 	}
 
-	auto &src = args.data[1];
-	UnifiedVectorFormat vdata_src;
-	src.ToUnifiedFormat(vdata_src);
-	auto src_data = reinterpret_cast<const int64_t *>(vdata_src.data);
-
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	auto result_data = FlatVector::GetDataMutable<int64_t>(result);
-	ValidityMask &result_validity = FlatVector::ValidityMutable(result);
-	for (idx_t i = 0; i < args.size(); i++) {
-		auto src_idx = vdata_src.sel->get_index(i);
-		if (!vdata_src.validity.RowIsValid(src_idx)) {
-			result_validity.SetInvalid(i);
-			continue;
+	UnaryExecutor::Execute<int64_t, int64_t>(args.data[1], result, args.size(), [&](int64_t src_node) {
+		if (src_node < 0 || src_node >= vertex_count) {
+			return optional<int64_t>();
 		}
-		int64_t src_node = src_data[src_idx];
-		if (src_node >= 0 && src_node < vertex_count) {
-			result_data[i] = info.component[src_node];
-		} else {
-			result_validity.SetInvalid(i);
-		}
-	}
+		return optional<int64_t>(info.component[src_node]);
+	});
 
 	duckpgq_state->csr_to_delete.insert(info.csr_id);
 }
