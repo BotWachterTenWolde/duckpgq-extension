@@ -45,6 +45,45 @@ SELECT id, color FROM graph_coloring('g', 'v', 'e') ORDER BY id;
 5	0
 6	0
 
+# A prepared statement colours the graph as it is when it runs, and holds no memory between runs
+statement ok
+PREPARE colors AS SELECT id, color FROM graph_coloring('g', 'v', 'e') ORDER BY id;
+
+query II
+EXECUTE colors;
+----
+1	1
+2	2
+3	0
+4	1
+5	0
+6	0
+
+statement ok
+INSERT INTO v VALUES (7);
+
+statement ok
+INSERT INTO e VALUES (5, 6), (6, 7);
+
+query II
+EXECUTE colors;
+----
+1	1
+2	2
+3	0
+4	1
+5	0
+6	1
+7	0
+
+query I
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'EXTENSION';
+----
+0
+
+statement ok
+DEALLOCATE colors;
+
 # A complete graph on 5 vertices needs 5 colours, an odd cycle 3, a star 2
 statement ok
 CREATE TABLE k_v AS SELECT range AS id FROM range(5);
@@ -198,3 +237,9 @@ statement error
 SELECT graph_coloring(id::INTEGER, id) FROM v;
 ----
 Invalid Input Error: Id must be constant.
+
+# A NULL id is folded to a NULL result before the function is bound
+query I
+SELECT graph_coloring(NULL::INTEGER, 0);
+----
+NULL

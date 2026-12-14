@@ -2,6 +2,7 @@
 #include "duckpgq/common.hpp"
 #include "duckpgq/core/functions/function_data/graph_coloring_function_data.hpp"
 #include <duckpgq/core/functions/scalar.hpp>
+#include <duckpgq/core/utils/csr_vertex_values.hpp>
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
 #include <duckpgq/core/utils/loop_interrupt_check.hpp>
 #include <duckpgq/core/utils/memory_reservation.hpp>
@@ -99,30 +100,12 @@ static void GraphColoringFunction(DataChunk &args, ExpressionState &state, Vecto
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &info = func_expr.BindInfo()->Cast<GraphColoringFunctionData>();
 	auto &context = state.GetContext();
-	auto duckpgq_state = GetDuckPGQState(context);
 
-	{
-		std::lock_guard<std::mutex> guard(info.state_lock);
-		if (!info.computed) {
-			auto csr = duckpgq_state->TryGetCSR(info.csr_id);
-			if (!csr) {
-				throw InvalidInputException("CSR not found. Is the graph populated?");
-			}
-			if (!(csr->initialized_v && csr->initialized_e)) {
-				throw InvalidInputException("Need to initialize CSR before running graph_coloring.");
-			}
-			auto *v = reinterpret_cast<int64_t *>(csr->v);
-			auto vertex_count = NumericCast<idx_t>(csr->vsize - 2);
-			info.color_memory = DuckPGQMemoryReservation(context);
-			info.color_memory.Reserve(vertex_count * sizeof(int64_t));
-			info.color.resize(vertex_count);
-			ColorGreedily(context, v, csr->e, vertex_count, info.color);
-			info.computed = true;
-		}
-	}
-
-	LookUpVertexValues(args.data[1], args.size(), info.color, result);
-	duckpgq_state->csr_to_delete.insert(info.csr_id);
+	auto &color =
+	    ComputeCSRVertexValues(context, info.csr_id, "graph_coloring",
+	                           [&](const int64_t *v, const vector<int64_t> &e, idx_t vertex_count,
+	                               vector<int64_t> &values) { ColorGreedily(context, v, e, vertex_count, values); });
+	LookUpVertexValues(args.data[1], args.size(), color, result);
 }
 
 //------------------------------------------------------------------------------
