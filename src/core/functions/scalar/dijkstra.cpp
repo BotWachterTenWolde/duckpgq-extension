@@ -72,40 +72,15 @@ static unique_ptr<FunctionData> DijkstraBind(BindScalarFunctionInput &input) {
 	return make_uniq<DijkstraFunctionData>(context, csr_id, integer_weights, make_shared_ptr<DijkstraState>(context));
 }
 
-//! Dijkstra's algorithm with a binary heap. Entries that a shorter distance has superseded are skipped when popped.
+//! The distances from the source to every vertex it reaches: the weighted search with a zero estimate.
 template <class T>
 static void RunDijkstra(ClientContext &context, const CSR &csr, int64_t vertex_count, int64_t source,
                         const vector<T> &weights, DijkstraState &state, vector<T> &dist) {
 	CheckNonNegativeWeights(weights, "dijkstra");
 	state.Allocate(vertex_count, dist);
-	auto &reached = state.reached;
-	DuckPGQMemoryReservation settled_memory(context);
-	settled_memory.Reserve(DijkstraState::BitmapBytes(vertex_count));
-	vector<bool> settled(vertex_count, false);
-	WeightedSearchHeap<T> queue(context);
-	reached[source] = true;
-	queue.Push(T(0), source);
-	while (!queue.Empty()) {
-		context.InterruptCheck();
-		auto top = queue.Pop();
-		auto vertex = top.second;
-		if (settled[vertex]) {
-			continue;
-		}
-		settled[vertex] = true;
-		for (int64_t index = csr.v[vertex]; index < csr.v[vertex + 1]; index++) {
-			auto neighbour = csr.e[index];
-			if (settled[neighbour]) {
-				continue;
-			}
-			auto candidate = AddPathLength(top.first, weights[index], "dijkstra");
-			if (!reached[neighbour] || candidate < dist[neighbour]) {
-				reached[neighbour] = true;
-				dist[neighbour] = candidate;
-				queue.Push(candidate, neighbour);
-			}
-		}
-	}
+	RunWeightedSearch(
+	    context, csr, source, weights, dist, state.reached, "dijkstra", [](int64_t) { return T(0); },
+	    [](int64_t, int64_t) {}, [](int64_t) { return false; });
 }
 
 static void ComputeDistances(DuckPGQState &duckpgq_state, const DijkstraFunctionData &info, int64_t source) {

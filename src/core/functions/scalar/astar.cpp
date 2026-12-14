@@ -118,17 +118,15 @@ template <class T>
 struct AStarVertices {
 	AStarVertices(ClientContext &context, int64_t vertex_count) : memory(context) {
 		auto count = NumericCast<idx_t>(vertex_count);
-		memory.Reserve(count * (sizeof(T) + sizeof(int64_t)) + 2 * ((count + 7) / 8));
+		memory.Reserve(count * (sizeof(T) + sizeof(int64_t)) + (count + 7) / 8);
 		distance.assign(count, T(0));
 		parent.assign(count, -1);
 		reached.assign(count, false);
-		settled.assign(count, false);
 	}
-	//! The cheapest known distance from the source, the vertex it was reached from, and whether it is final.
+	//! The cheapest known distance from the source, the vertex it was reached from, and whether it was reached.
 	vector<T> distance;
 	vector<int64_t> parent;
 	vector<bool> reached;
-	vector<bool> settled;
 	DuckPGQMemoryReservation memory;
 };
 
@@ -154,34 +152,19 @@ static optional<AStarPath<T>> RunAStar(ClientContext &context, const CSR &csr, i
                                        int64_t target, const vector<T> &weights, const vector<double> &heuristic,
                                        DuckPGQMemoryReservation &path_memory) {
 	AStarVertices<T> vertices(context, vertex_count);
-	WeightedSearchHeap<double> queue(context);
-	vertices.reached[source] = true;
-	queue.Push(heuristic[source], source);
-	while (!queue.Empty()) {
-		context.InterruptCheck();
-		auto vertex = queue.Pop().second;
-		if (vertices.settled[vertex]) {
-			continue;
-		}
-		vertices.settled[vertex] = true;
-		if (vertex == target) {
-			return AStarPath<T> {vertices.distance[target], TracePath(vertices.parent, source, target, path_memory)};
-		}
-		for (int64_t index = csr.v[vertex]; index < csr.v[vertex + 1]; index++) {
-			auto neighbour = csr.e[index];
-			if (vertices.settled[neighbour]) {
-				continue;
-			}
-			auto candidate = AddPathLength(vertices.distance[vertex], weights[index], ASTAR_NAME);
-			if (!vertices.reached[neighbour] || candidate < vertices.distance[neighbour]) {
-				vertices.reached[neighbour] = true;
-				vertices.distance[neighbour] = candidate;
-				vertices.parent[neighbour] = vertex;
-				queue.Push(static_cast<double>(candidate) + heuristic[neighbour], neighbour);
-			}
-		}
+	bool found = false;
+	RunWeightedSearch(
+	    context, csr, source, weights, vertices.distance, vertices.reached, ASTAR_NAME,
+	    [&](int64_t vertex) { return heuristic[vertex]; },
+	    [&](int64_t vertex, int64_t from) { vertices.parent[vertex] = from; },
+	    [&](int64_t vertex) {
+		    found = vertex == target;
+		    return found;
+	    });
+	if (!found) {
+		return optional<AStarPath<T>>();
 	}
-	return optional<AStarPath<T>>();
+	return AStarPath<T> {vertices.distance[target], TracePath(vertices.parent, source, target, path_memory)};
 }
 
 template <class T>
