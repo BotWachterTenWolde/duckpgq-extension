@@ -82,7 +82,7 @@ static void PGQReplaceMatchFunction(unique_ptr<ParsedExpression> &expression, un
 	}
 }
 
-// Rewrites the call MATCHNUM() in [expression]; see PGQRewriteMatchFunctions for the flags.
+// Rewrites the call MATCHNUM() in [expression]; see PGQRewriteExpression for the flags.
 static void PGQRewriteMatchnum(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
                                bool column, bool top_level) {
 	auto &function = expression->Cast<FunctionExpression>();
@@ -97,7 +97,7 @@ static void PGQRewriteMatchnum(unique_ptr<ParsedExpression> &expression, const P
 	                        top_level, "matchnum()");
 }
 
-// Rewrites the call ELEMENT_ID(<variable>) in [expression]; see PGQRewriteMatchFunctions for the flags.
+// Rewrites the call ELEMENT_ID(<variable>) in [expression]; see PGQRewriteExpression for the flags.
 static void PGQRewriteElementId(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
                                 bool column, bool top_level, const string &local_edge) {
 	auto &arguments = expression->Cast<FunctionExpression>().GetArgumentsMutable();
@@ -157,7 +157,7 @@ static void PGQCollectElementStructs(ClientContext &client_context, PGQMatchFunc
 
 // Rewrites a bare element variable, the whole element, into the struct of its row. Left to DuckDB, the name would
 // bind to a column of that name in any element table first. A group variable is left as it is; see
-// PGQRewriteMatchFunctions for the flags.
+// PGQRewriteExpression for the flags.
 static void PGQRewriteElementReference(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
                                        bool top_level, const string &local_edge) {
 	auto &column_names = expression->Cast<ColumnRefExpression>().ColumnNames();
@@ -182,8 +182,9 @@ static void PGQRewriteElementReference(unique_ptr<ParsedExpression> &expression,
 	                        top_level, variable);
 }
 
-static void PGQRewriteMatchFunctions(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
-                                     bool column, bool top_level, const string &local_edge);
+// Declared ahead of its definition below because it and PGQRewriteLambda call each other.
+static void PGQRewriteExpression(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
+                                 bool column, bool top_level, const string &local_edge);
 
 // Rewrites the body of [lambda], in which its parameters shadow the element variables of the same name.
 static void PGQRewriteLambda(LambdaExpression &lambda, const PGQMatchFunctionContext &context, bool column,
@@ -199,20 +200,20 @@ static void PGQRewriteLambda(LambdaExpression &lambda, const PGQMatchFunctionCon
 		body_context.element_struct_sql.erase(
 		    parameter.get().Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName());
 	}
-	PGQRewriteMatchFunctions(lambda.RightMutable(), body_context, column, false, local_edge);
+	PGQRewriteExpression(lambda.RightMutable(), body_context, column, false, local_edge);
 }
 
 // Rewrites ELEMENT_ID(<element variable>), MATCHNUM() and bare element variables in [expression]. [column] is set
 // for an expression of the COLUMNS clause, [top_level] for the whole expression of a column. Inside the WHERE of a
 // quantified edge, [local_edge] is that edge's variable, which there denotes the one edge the WHERE is evaluated for.
-static void PGQRewriteMatchFunctions(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
-                                     bool column, bool top_level, const string &local_edge) {
+static void PGQRewriteExpression(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
+                                 bool column, bool top_level, const string &local_edge) {
 	if (!expression) {
 		return;
 	}
 	auto recurse = [&]() {
 		ParsedExpressionIterator::EnumerateChildren(*expression, [&](unique_ptr<ParsedExpression> &child) {
-			PGQRewriteMatchFunctions(child, context, column, false, local_edge);
+			PGQRewriteExpression(child, context, column, false, local_edge);
 		});
 	};
 	if (expression->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
@@ -239,8 +240,8 @@ static void PGQRewriteMatchFunctions(unique_ptr<ParsedExpression> &expression, c
 	recurse();
 }
 
-static void PGQRewriteMatchFunctions(vector<unique_ptr<PathReference>> &path_list,
-                                     const PGQMatchFunctionContext &context) {
+// Rewrites the WHERE clauses of the subpaths in [path_list], nested ones included.
+static void PGQRewritePathList(vector<unique_ptr<PathReference>> &path_list, const PGQMatchFunctionContext &context) {
 	for (auto &path_reference : path_list) {
 		if (path_reference->path_reference_type != PGQPathReferenceType::SUBPATH) {
 			continue;
@@ -251,8 +252,8 @@ static void PGQRewriteMatchFunctions(vector<unique_ptr<PathReference>> &path_lis
 		    subpath.path_list[0]->path_reference_type == PGQPathReferenceType::PATH_ELEMENT) {
 			local_edge = subpath.path_list[0]->Cast<PathElement>().variable_binding;
 		}
-		PGQRewriteMatchFunctions(subpath.where_clause, context, false, false, local_edge);
-		PGQRewriteMatchFunctions(subpath.path_list, context);
+		PGQRewriteExpression(subpath.where_clause, context, false, false, local_edge);
+		PGQRewritePathList(subpath.path_list, context);
 	}
 }
 
@@ -266,12 +267,12 @@ void PGQRewriteMatchFunctions(ClientContext &context, MatchExpression &match,
 		PGQCollectElementBindings(path_pattern->path_elements, function_context, false);
 	}
 	for (auto &path_pattern : match.path_patterns) {
-		PGQRewriteMatchFunctions(path_pattern->path_elements, function_context);
+		PGQRewritePathList(path_pattern->path_elements, function_context);
 	}
 	for (auto &column : match.column_list) {
-		PGQRewriteMatchFunctions(column, function_context, true, true, string());
+		PGQRewriteExpression(column, function_context, true, true, string());
 	}
-	PGQRewriteMatchFunctions(match.where_clause, function_context, false, false, string());
+	PGQRewriteExpression(match.where_clause, function_context, false, false, string());
 }
 
 } // namespace duckdb
