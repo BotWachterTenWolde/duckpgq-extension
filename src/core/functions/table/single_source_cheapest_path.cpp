@@ -80,6 +80,7 @@ SingleSourceCheapestPathFunction::SingleSourceCheapestPathBindReplace(ClientCont
 //------------------------------------------------------------------------------
 void CoreTableFunctions::RegisterSingleSourceCheapestPathTableFunctions(ExtensionLoader &loader) {
 	loader.RegisterFunction(SingleSourceCheapestPathFunction("dijkstra"));
+	loader.RegisterFunction(SingleSourceCheapestPathFunction("bellman_ford"));
 }
 
 } // namespace duckdb

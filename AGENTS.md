@@ -72,7 +72,7 @@ SQL text
 ```
 
 The graph algorithms (`pagerank`, `weakly_connected_component`, `strongly_connected_component`,
-`local_clustering_coefficient`, `dijkstra`) take the same last
+`local_clustering_coefficient`, `dijkstra`, `bellman_ford`) take the same last
 steps: their table function's `bind_replace` returns a query with a CSR CTE and a call to the scalar kernel.
 
 ## 4. The parts
@@ -117,7 +117,7 @@ what the syntax decides; anything that needs the catalog or the graph is checked
   (`PGQRewriteMatchFunctions`).
 - Algorithm front ends: `pagerank.cpp`, `weakly_connected_component.cpp`, `strongly_connected_component.cpp`,
   `local_clustering_coefficient.cpp`, and `single_source_cheapest_path.cpp` (`SingleSourceCheapestPathFunction`, one
-  class for `dijkstra` and any other cheapest-path search from one source), each a `bind_replace` that builds SQL; and `pgq_scan.cpp`, the inspection functions `get_csr_v/e/w/ptr` and
+  class for `dijkstra`, `bellman_ford` and any other cheapest-path search from one source), each a `bind_replace` that builds SQL; and `pgq_scan.cpp`, the inspection functions `get_csr_v/e/w/ptr` and
   `get_pg_vtablenames/etablenames/vcolnames/ecolnames`.
 
 **Scalar functions** (`src/core/functions/scalar/`, bind data in `src/core/functions/function_data/`, headers in
@@ -126,7 +126,7 @@ construction (`csr_creation.cpp`: `create_csr_vertex`, `create_csr_edge`), `dele
 finding (`iterativelength.cpp`, `shortest_path.cpp` with the bounded variants, `cheapest_path_length.cpp`, and
 `iterativelength2`, `iterativelength_bidirectional`, `reachability`, which the translation does not generate), and
 the algorithm kernels (`pagerank.cpp`, `weakly_connected_component.cpp`, `strongly_connected_component.cpp`,
-`local_clustering_coefficient.cpp`, `dijkstra.cpp`). A cheapest-path search from one source is only its search
+`local_clustering_coefficient.cpp`, `dijkstra.cpp`, `bellman_ford.cpp`). A cheapest-path search from one source is only its search
 function, registered with `CreateSingleSourceCheapestPathFunction` (`single_source_cheapest_path.cpp`), which owns the
 bind, the once-per-query state and the output. They read the CSR by the id in their first argument. No SQL generation and no graph lookups belong here.
 
@@ -225,7 +225,8 @@ Tracked:
 
 - The CSR: `v`, `e`, `edge_ids`, `w`, `w_double` (`CSR::memory`, reserved in `csr_creation.cpp`).
 - The working arrays of `iterativelength`, `iterativelength2`, `iterativelength_bidirectional`, `reachability`,
-  `shortestpath`, `shortestpathbounded`, `iterativelengthbounded`, `cheapest_path_length` and `dijkstra`.
+  `shortestpath`, `shortestpathbounded`, `iterativelengthbounded`, `cheapest_path_length`, `dijkstra` and
+  `bellman_ford`.
 - The hash table of `PhysicalFactorizedGroupJoin`, which is DuckDB's `RadixPartitionedHashTable`.
 
 Not tracked:
@@ -279,7 +280,8 @@ Not tracked:
   `StronglyConnectedComponentFunctionData` hold the
   result arrays, flags and mutexes and change them during execution, and every `*FunctionData` keeps a
   `ClientContext &`. It should move to an execution state with tracked memory: cwida/duckpgq-extension#435.
-- **No interrupt checks** outside the bounded search and `dijkstra`: the BFS passes, Bellman-Ford, PageRank,
+- **No interrupt checks** outside the bounded search, `dijkstra` and `bellman_ford`: the BFS passes, the Bellman-Ford
+  of `cheapest_path_length`, PageRank,
   union-find, Tarjan's search and the CSR prefix sum cannot be cancelled. Each should check once per pass: cwida/duckpgq-extension#437.
 - **Errors of the wrong kind.** The CSR functions report a missing CSR as `ConstraintException`, and
   `iterativelength2`, `iterativelength_bidirectional` and `shortestpath` start with a `D_ASSERT` on it although SQL
