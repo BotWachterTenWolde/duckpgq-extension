@@ -72,7 +72,7 @@ SQL text
 ```
 
 The graph algorithms (`pagerank`, `weakly_connected_component`, `strongly_connected_component`,
-`local_clustering_coefficient`, `dijkstra`) take the same last
+`local_clustering_coefficient`, `dijkstra`, `graph_coloring`) take the same last
 steps: their table function's `bind_replace` returns a query with a CSR CTE and a call to the scalar kernel.
 
 ## 4. The parts
@@ -116,7 +116,7 @@ what the syntax decides; anything that needs the catalog or the graph is checked
   `ELEMENT_ID`, `MATCHNUM` and bare element variables are rewritten in `match_element_rewrite.cpp`
   (`PGQRewriteMatchFunctions`).
 - Algorithm front ends: `pagerank.cpp`, `weakly_connected_component.cpp`, `strongly_connected_component.cpp`,
-  `local_clustering_coefficient.cpp`, `dijkstra.cpp`, each a `bind_replace` that builds SQL; and `pgq_scan.cpp`, the inspection functions `get_csr_v/e/w/ptr` and
+  `local_clustering_coefficient.cpp`, `dijkstra.cpp`, `graph_coloring.cpp`, each a `bind_replace` that builds SQL; and `pgq_scan.cpp`, the inspection functions `get_csr_v/e/w/ptr` and
   `get_pg_vtablenames/etablenames/vcolnames/ecolnames`.
 
 **Scalar functions** (`src/core/functions/scalar/`, bind data in `src/core/functions/function_data/`, headers in
@@ -125,7 +125,7 @@ construction (`csr_creation.cpp`: `create_csr_vertex`, `create_csr_edge`), `dele
 finding (`iterativelength.cpp`, `shortest_path.cpp` with the bounded variants, `cheapest_path_length.cpp`, and
 `iterativelength2`, `iterativelength_bidirectional`, `reachability`, which the translation does not generate), and
 the algorithm kernels (`pagerank.cpp`, `weakly_connected_component.cpp`, `strongly_connected_component.cpp`,
-`local_clustering_coefficient.cpp`, `dijkstra.cpp`).
+`local_clustering_coefficient.cpp`, `dijkstra.cpp`, `graph_coloring.cpp`).
 They read the CSR by the id in their first argument. No SQL generation and no graph lookups belong here.
 
 **Optimizer and operator** (`src/core/optimizer/`, `src/core/operator/`). `FactorizedJoinOptimizer` rewrites
@@ -224,6 +224,7 @@ Tracked:
 - The CSR: `v`, `e`, `edge_ids`, `w`, `w_double` (`CSR::memory`, reserved in `csr_creation.cpp`).
 - The working arrays of `iterativelength`, `iterativelength2`, `iterativelength_bidirectional`, `reachability`,
   `shortestpath`, `shortestpathbounded`, `iterativelengthbounded`, `cheapest_path_length` and `dijkstra`.
+- The working arrays and the result of `graph_coloring`.
 - The hash table of `PhysicalFactorizedGroupJoin`, which is DuckDB's `RadixPartitionedHashTable`.
 
 Not tracked:
@@ -248,7 +249,8 @@ Not tracked:
   scalars. The multi-lane searches answer rows out of row order and write with `FlatVector::ScatterWriter<T>()`. No
   new `ToUnifiedFormat` loops; only the type-erased key handling of `PhysicalFactorizedGroupJoin` keeps one.
 - **Long loops** (per vertex, per edge, per BFS pass, until a fixpoint) call `context.InterruptCheck()`, as the
-  bounded search in `shortest_path.cpp` does.
+  bounded search in `shortest_path.cpp` does; a loop with cheap steps calls it every 1024 steps through
+  `LoopInterruptCheck` (`loop_interrupt_check.hpp`).
 - **Errors.** What user input can cause is a typed exception naming the thing: `ParserException` in transforms,
   `BinderException` for graphs, labels, variables and properties that do not resolve, `InvalidInputException` for
   argument values, `NotImplementedException` for an unsupported combination (never wrong rows),
