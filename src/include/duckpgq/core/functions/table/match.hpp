@@ -161,9 +161,16 @@ struct PathFindingCSRs {
 	//! referenced twice) must not use the same id.
 	DuckPGQState &state;
 	vector<PathFindingCSR> csrs;
-	//! Edge variable of a quantified edge in a named path -> CTE that computes its shortest path
+	//! Edge variable of a quantified edge -> relation with one row per path of the edge (columns path, src_rowid and
+	//! dst_rowid), joined into the main query: the shortest-path CTE of a named path, or the paths a path mode allows
 	case_insensitive_map_t<string> shortest_path_ctes;
 };
+
+//! from_clause CROSS JOIN new_ref, or new_ref when from_clause is empty
+void PGQAppendCrossJoin(unique_ptr<TableRef> &from_clause, unique_ptr<TableRef> new_ref);
+
+//! The WHERE of a quantified edge as SQL over edge_binding, empty without one; it holds for every edge of the walk
+string PGQQuantifiedEdgeFilter(SubPath &edge_subpath, const string &edge_binding);
 
 //! An edge quantified with `?` and the vertex after it. The pair is LEFT JOINed onto the rest of the match, so a row
 //! without such an edge is kept with NULL for the edge and vertex variables.
