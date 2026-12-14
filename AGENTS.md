@@ -38,10 +38,12 @@ What is particular to this extension:
   `build/release/duckdb -unsigned`, then `LOAD 'build/release/extension/duckpgq/duckpgq.duckdb_extension';` and
   the `SET` above. A coding agent starts the CLI with `-no-agent` as well: in its agent mode the CLI plans every
   statement once before running it, which a user's CLI does not do (cwida/duckpgq-extension#360).
-- SQL `PREPARE` does not accept PGQ statements, so the prepared path (`duckdb_prepare`, `Connection::Prepare`,
-  clients that prepare every statement) is only reachable from C or C++: a test in `test/cpp/`, or a small program
-  linked against `build/release/src/libduckdb` that opens the database with `allow_unsigned_extensions` and loads
-  the file as above.
+- SQL `PREPARE` accepts a `GRAPH_TABLE` query, with parameters (`test/sql/prepared_statement.test`), but not
+  `CREATE`, `ALTER` or `DROP PROPERTY GRAPH`, which DuckDB rejects with `EXTENSION_STATEMENT is not a preparable
+  statement`. Clients that prepare every statement (`duckdb_prepare`, `Connection::Prepare`) do prepare those
+  three, and that path is only reachable from C or C++: a test in `test/cpp/`, or a small program linked against
+  `build/release/src/libduckdb` that opens the database with `allow_unsigned_extensions` and loads the file as
+  above.
 - `.github/duckdb-version` and the `duckdb` submodule commit must be equal; bump them only on purpose.
 - MSVC is a CI target: no compiler intrinsics, use DuckDB's operators (`TryAddOperator` and friends).
 
@@ -141,7 +143,8 @@ substitutions.
 
 **Tests** (`test/`). `test/sql/<area>/` by area: `create_pg`, `grammar_extension`, `pattern_matching`,
 `path_finding`, `conformance` (one file per SQL/PGQ feature group, see its `README.md`), `scalar`, `pragma`, `cte`,
-`snb` (LDBC SNB queries on `data/`); `test/cpp/` for the prepared path; `test/python`, `test/nodejs` for clients.
+`snb` (LDBC SNB queries on `data/`); `test/cpp/` for prepared property graph statements; `test/python`,
+`test/nodejs` for clients.
 
 ## 5. Where things go
 
@@ -178,7 +181,8 @@ settings: `duckpgq_factorized_joins`, `duckpgq_factorized_join_operator`, `duckp
 
 **A test.** A sqllogictest in the `test/sql/` directory of the area, starting with `require duckpgq` and the `SET`
 of section 2; slow ones as `.test_slow`; rows of `query ... rowsort` in sorted order. Test the error cases, not only
-the result. A test of the prepared path goes in `test/cpp/`.
+the result. A prepared `GRAPH_TABLE` query is tested with SQL `PREPARE` in a sqllogictest; a prepared `CREATE`,
+`ALTER` or `DROP PROPERTY GRAPH` goes in `test/cpp/`.
 
 ## 6. What to reuse
 
@@ -200,6 +204,7 @@ the result. A test of the prepared path goes in `test/cpp/`.
 - **State.** `GetDuckPGQState`; `DuckPGQState::GetPropertyGraph` / `TryGetPropertyGraph` (with the catalog and
   schema check) and `ResolvePropertyGraphName`; `StagePropertyGraph`; `NextCSRId`; `GetCSR` and `TryGetCSR`
   (which takes `csr_lock`); `csr_to_delete`.
+- **Interrupts.** `InterruptChecker` (`interrupt_checker.hpp`) for the loops of a kernel, see section 8.
 - **Memory.** `DuckPGQMemoryReservation` (`memory_reservation.hpp`), see section 7. `DuckPGQBitmap` for a
   per-vertex bit set.
 - **Patterns the code follows.** Graph queries become SQL through `bind_replace`, so DuckDB plans, parallelises and
@@ -250,8 +255,11 @@ Not tracked:
 - **Vectors.** `Vector::Values<T>()` to read, `FlatVector::Writer<T>()` to write, executors for element-wise
   scalars. The multi-lane searches answer rows out of row order and write with `FlatVector::ScatterWriter<T>()`. No
   new `ToUnifiedFormat` loops; only the type-erased key handling of `PhysicalFactorizedGroupJoin` keeps one.
-- **Long loops** (per vertex, per edge, per BFS pass, until a fixpoint) call `context.InterruptCheck()`, as the
-  bounded search in `shortest_path.cpp` does.
+- **Long loops** (per vertex, per edge, per BFS pass, until a fixpoint) report their work to an `InterruptChecker`
+  (`interrupt_checker.hpp`) made from the `ClientContext` of the `ExpressionState`, so that the query can be
+  cancelled and `max_execution_time` holds; see `test/sql/scalar/max_execution_time.test`. A bare
+  `context.InterruptCheck()` reads the clock only on every 256th call, so it suits a loop of many short steps (as in
+  `dijkstra`), not one of few long passes.
 - **Errors.** What user input can cause is a typed exception naming the thing: `ParserException` in transforms,
   `BinderException` for graphs, labels, variables and properties that do not resolve, `InvalidInputException` for
   argument values, `NotImplementedException` for an unsupported combination (never wrong rows),
@@ -280,9 +288,6 @@ Not tracked:
   `StronglyConnectedComponentFunctionData` hold the
   result arrays, flags and mutexes and change them during execution, and every `*FunctionData` keeps a
   `ClientContext &`. It should move to an execution state with tracked memory: cwida/duckpgq-extension#435.
-- **No interrupt checks** outside the bounded search, `dijkstra` and `bellman_ford`: the BFS passes, the Bellman-Ford
-  of `cheapest_path_length`, PageRank,
-  union-find, Tarjan's search and the CSR prefix sum cannot be cancelled. Each should check once per pass: cwida/duckpgq-extension#437.
 - **Errors of the wrong kind.** The CSR functions report a missing CSR as `ConstraintException`, and
   `iterativelength2`, `iterativelength_bidirectional` and `shortestpath` start with a `D_ASSERT` on it although SQL
   can call them with any id; it should be an `InvalidInputException`, raised by the shared accessor of

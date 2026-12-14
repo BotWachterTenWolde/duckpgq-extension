@@ -1,6 +1,7 @@
 #include "duckpgq/common.hpp"
 #include "duckpgq/core/functions/scalar/single_source_cheapest_path.hpp"
 #include <duckpgq/core/functions/scalar.hpp>
+#include <duckpgq/core/utils/interrupt_checker.hpp>
 
 namespace duckdb {
 
@@ -36,6 +37,7 @@ static void RunBellmanFord(ClientContext &context, const CSR &csr, int64_t verte
 	frontier.reserve(NumericCast<idx_t>(vertex_count));
 	next.reserve(NumericCast<idx_t>(vertex_count));
 	vector<bool> queued(vertex_count, false);
+	InterruptChecker interrupt(context);
 
 	reached[source] = true;
 	queued[source] = true;
@@ -45,7 +47,7 @@ static void RunBellmanFord(ClientContext &context, const CSR &csr, int64_t verte
 			throw InvalidInputException(
 			    "bellman_ford: the source vertex reaches a cycle whose edge weights add up to less than zero");
 		}
-		context.InterruptCheck();
+		interrupt.Step(next.size());
 		std::swap(frontier, next);
 		next.clear();
 		for (auto vertex : frontier) {
