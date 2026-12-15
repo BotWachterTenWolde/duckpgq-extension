@@ -110,21 +110,32 @@ static void PGQCheckPathFunction(const string &function_name, const string &vari
 	                              function_name, variable, variable);
 }
 
-// The path variable that is the one argument of [function], or the empty string.
-static string PGQPathVariableOf(FunctionExpression &function, const PGQMatchFunctionContext &context) {
-	auto &arguments = function.GetArgumentsMutable();
-	if (arguments.size() != 1 ||
-	    arguments[0].GetExpressionMutable()->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
-		return string();
+PGQPathFunctionCall PGQGetPathFunctionCall(const ParsedExpression &expression,
+                                           const case_insensitive_set_t &path_variables) {
+	if (expression.GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return PGQPathFunctionCall();
 	}
-	auto &column_names = arguments[0].GetExpressionMutable()->Cast<ColumnRefExpression>().ColumnNames();
-	if (column_names.size() != 1 || !context.path_variables.count(column_names[0].GetIdentifierName())) {
-		return string();
+	auto &function = expression.Cast<FunctionExpression>();
+	auto function_name = StringUtil::Lower(function.FunctionName().GetIdentifierName());
+	if (function_name != "path_length" && function_name != "vertices" && function_name != "edges" &&
+	    function_name != "element_id") {
+		return PGQPathFunctionCall();
 	}
-	return column_names[0].GetIdentifierName();
+	auto &arguments = function.GetArguments();
+	if (arguments.size() != 1 || arguments[0].GetExpression().GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+		return PGQPathFunctionCall();
+	}
+	auto &column_names = arguments[0].GetExpression().Cast<ColumnRefExpression>().ColumnNames();
+	if (column_names.size() != 1 || !path_variables.count(column_names[0].GetIdentifierName())) {
+		return PGQPathFunctionCall();
+	}
+	PGQPathFunctionCall call;
+	call.function_name = std::move(function_name);
+	call.path_variable = column_names[0].GetIdentifierName();
+	return call;
 }
 
-// Rewrites the call ELEMENT_ID(<variable>) in [expression]; see PGQRewriteExpression for the flags.
+// Rewrites the call ELEMENT_ID(<element variable>) in [expression]; see PGQRewriteExpression for the flags.
 static void PGQRewriteElementId(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
                                 bool column, bool top_level, const string &local_edge) {
 	auto &arguments = expression->Cast<FunctionExpression>().GetArgumentsMutable();
@@ -137,11 +148,6 @@ static void PGQRewriteElementId(unique_ptr<ParsedExpression> &expression, const 
 		throw BinderException("element_id takes one argument, an element variable or a path variable");
 	}
 	auto variable = variable_ref.ColumnNames()[0].GetIdentifierName();
-	if (context.path_variables.count(variable)) {
-		// The path form is a DuckPGQ extension, translated by CheckNamedSubpath.
-		PGQCheckPathFunction("element_id", variable, column);
-		return;
-	}
 	auto table = context.element_tables.find(variable);
 	auto binding = context.element_bindings.find(variable);
 	if (table == context.element_tables.end() || binding == context.element_bindings.end()) {
@@ -252,6 +258,11 @@ static void PGQRewriteExpression(unique_ptr<ParsedExpression> &expression, const
 		recurse();
 		return;
 	}
+	auto path_call = PGQGetPathFunctionCall(*expression, context.path_variables);
+	if (!path_call.function_name.empty()) {
+		PGQCheckPathFunction(path_call.function_name, path_call.path_variable, column);
+		return;
+	}
 	auto function_name = StringUtil::Lower(expression->Cast<FunctionExpression>().FunctionName().GetIdentifierName());
 	if (function_name == "matchnum" && !context.matchnum_sql.empty()) {
 		PGQRewriteMatchnum(expression, context, column, top_level);
@@ -260,13 +271,6 @@ static void PGQRewriteExpression(unique_ptr<ParsedExpression> &expression, const
 	if (function_name == "element_id") {
 		PGQRewriteElementId(expression, context, column, top_level, local_edge);
 		return;
-	}
-	if (function_name == "path_length" || function_name == "vertices" || function_name == "edges") {
-		auto path_variable = PGQPathVariableOf(expression->Cast<FunctionExpression>(), context);
-		if (!path_variable.empty()) {
-			PGQCheckPathFunction(function_name, path_variable, column);
-			return;
-		}
 	}
 	recurse();
 }
