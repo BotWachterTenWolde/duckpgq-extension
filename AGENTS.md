@@ -204,7 +204,8 @@ the result. A prepared `GRAPH_TABLE` query is tested with SQL `PREPARE` in a sql
 - **State.** `GetDuckPGQState`; `DuckPGQState::GetPropertyGraph` / `TryGetPropertyGraph` (with the catalog and
   schema check) and `ResolvePropertyGraphName`; `StagePropertyGraph`; `TakeParseData` (the parsed DDL statement for
   its table function's bind; throws a `BinderException` when the function was called from SQL); `NextCSRId`; `GetCSR` and `TryGetCSR`
-  (which takes `csr_lock`); `GetAlgorithmCSR`, the CSR of a graph algorithm's kernel, which raises an
+  (which takes `csr_lock`); `GetCompleteCSR`, the CSR of a graph algorithm's kernel or of `iterativelength`,
+  `shortestpath` and their bounded forms, which raises an
   `InvalidInputException` when it is missing and completes one that no edge reached as a graph without edges;
   `csr_to_delete`.
 - **Scalar kernels.** `BindCSRId` (`duckpgq_utils.hpp`) checks and registers the CSR id argument in a bind;

@@ -425,7 +425,7 @@ optional_ptr<CSR> DuckPGQState::TryGetCSR(int32_t id) {
 	return csr_entry->second.get();
 }
 
-CSR &DuckPGQState::GetAlgorithmCSR(int32_t id, const string &function_name) {
+CSR &DuckPGQState::GetCompleteCSR(int32_t id, const string &function_name) {
 	lock_guard<mutex> guard(csr_lock);
 	auto csr_entry = csr_list.find(id);
 	if (csr_entry == csr_list.end()) {

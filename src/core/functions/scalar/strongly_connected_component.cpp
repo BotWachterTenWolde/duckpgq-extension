@@ -78,7 +78,7 @@ static void StronglyConnectedComponentFunction(DataChunk &args, ExpressionState 
 	auto &info = func_expr.BindInfo()->Cast<StronglyConnectedComponentFunctionData>();
 	auto duckpgq_state = GetDuckPGQState(info.context);
 
-	auto &csr = duckpgq_state->GetAlgorithmCSR(info.csr_id, "strongly connected components");
+	auto &csr = duckpgq_state->GetCompleteCSR(info.csr_id, "strongly connected components");
 	auto vertex_count = NumericCast<int64_t>(csr.VertexCount());
 
 	{

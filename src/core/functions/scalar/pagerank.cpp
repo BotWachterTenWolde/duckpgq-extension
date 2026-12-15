@@ -14,7 +14,7 @@ static void PageRankFunction(DataChunk &args, ExpressionState &state, Vector &re
 	auto &info = func_expr.BindInfo()->Cast<PageRankFunctionData>();
 	auto duckpgq_state = GetDuckPGQState(info.context);
 
-	auto &csr = duckpgq_state->GetAlgorithmCSR(info.csr_id, "PageRank");
+	auto &csr = duckpgq_state->GetCompleteCSR(info.csr_id, "PageRank");
 	auto *v = reinterpret_cast<int64_t *>(csr.v);
 	vector<int64_t> &e = csr.e;
 	// Only the vertices are ranked, not the padding entries of v

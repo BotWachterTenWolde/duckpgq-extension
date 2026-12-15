@@ -14,7 +14,7 @@ static void LocalClusteringCoefficientFunction(DataChunk &args, ExpressionState 
 	auto &info = func_expr.BindInfo()->Cast<LocalClusteringCoefficientFunctionData>();
 	auto duckpgq_state = GetDuckPGQState(info.context);
 
-	auto &csr = duckpgq_state->GetAlgorithmCSR(info.csr_id, "local clustering coefficient");
+	auto &csr = duckpgq_state->GetCompleteCSR(info.csr_id, "local clustering coefficient");
 	int64_t *v = reinterpret_cast<int64_t *>(csr.v);
 	vector<int64_t> &e = csr.e;
 	size_t v_size = csr.vsize;

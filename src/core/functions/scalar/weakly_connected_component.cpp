@@ -39,7 +39,7 @@ static void WeaklyConnectedComponentFunction(DataChunk &args, ExpressionState &s
 	auto &info = func_expr.BindInfo()->Cast<WeaklyConnectedComponentFunctionData>();
 	auto duckpgq_state = GetDuckPGQState(info.context);
 
-	auto &csr = duckpgq_state->GetAlgorithmCSR(info.csr_id, "weakly connected components");
+	auto &csr = duckpgq_state->GetCompleteCSR(info.csr_id, "weakly connected components");
 	int64_t *v = reinterpret_cast<int64_t *>(csr.v);
 	vector<int64_t> &e = csr.e;
 	size_t v_size = csr.vsize;
