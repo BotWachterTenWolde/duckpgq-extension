@@ -178,3 +178,8 @@ statement error
 FROM GRAPH_TABLE (g3 MATCH ANY SHORTEST (x:P)-[e:PQD]->+(y:Q) COLUMNS (x.name AS x, y.name AS y));
 ----
 Constraint Error: Non-existent/non-unique vertices detected
+
+statement error
+FROM GRAPH_TABLE (g3 MATCH (x:P)-[e:PQD]-{1,3}(y:Q) COLUMNS (x.name AS x, y.name AS y));
+----
+Constraint Error: Non-existent/non-unique vertices detected
