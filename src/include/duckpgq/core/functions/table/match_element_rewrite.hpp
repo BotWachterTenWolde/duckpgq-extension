@@ -16,7 +16,8 @@
 namespace duckdb {
 
 //! Rewrites ELEMENT_ID(<element variable>), MATCHNUM() and bare element variables in every expression of match: the
-//! element WHERE clauses, the WHERE of quantified subpaths, the COLUMNS clause and the graph pattern WHERE.
+//! element WHERE clauses, the WHERE of quantified subpaths, the COLUMNS clause and the graph pattern WHERE. A function
+//! of a path variable (path_length, vertices, edges, element_id) is rejected outside the COLUMNS clause.
 //! element_tables maps each element variable to its element table; MATCHNUM() becomes matchnum_sql. Runs after the
 //! property references are resolved and before the path translation consumes the element WHERE clauses.
 void PGQRewriteMatchFunctions(ClientContext &context, MatchExpression &match,

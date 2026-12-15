@@ -97,6 +97,33 @@ static void PGQRewriteMatchnum(unique_ptr<ParsedExpression> &expression, const P
 	                        top_level, "matchnum()");
 }
 
+// A function of a path variable, which CheckNamedSubpath translates in the COLUMNS clause ([column]) only.
+static void PGQCheckPathFunction(const string &function_name, const string &variable, bool column) {
+	if (column) {
+		return;
+	}
+	// 6.10: PATH_LENGTH is a value of the whole path, not available inside the graph pattern.
+	if (function_name == "path_length") {
+		throw BinderException("path_length(%s) can only be used in the COLUMNS clause of GRAPH_TABLE", variable);
+	}
+	throw NotImplementedException("%s(%s) of the path variable %s is only supported in the COLUMNS clause",
+	                              function_name, variable, variable);
+}
+
+// The path variable that is the one argument of [function], or the empty string.
+static string PGQPathVariableOf(FunctionExpression &function, const PGQMatchFunctionContext &context) {
+	auto &arguments = function.GetArgumentsMutable();
+	if (arguments.size() != 1 ||
+	    arguments[0].GetExpressionMutable()->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+		return string();
+	}
+	auto &column_names = arguments[0].GetExpressionMutable()->Cast<ColumnRefExpression>().ColumnNames();
+	if (column_names.size() != 1 || !context.path_variables.count(column_names[0].GetIdentifierName())) {
+		return string();
+	}
+	return column_names[0].GetIdentifierName();
+}
+
 // Rewrites the call ELEMENT_ID(<variable>) in [expression]; see PGQRewriteExpression for the flags.
 static void PGQRewriteElementId(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
                                 bool column, bool top_level, const string &local_edge) {
@@ -111,12 +138,8 @@ static void PGQRewriteElementId(unique_ptr<ParsedExpression> &expression, const 
 	}
 	auto variable = variable_ref.ColumnNames()[0].GetIdentifierName();
 	if (context.path_variables.count(variable)) {
-		// The path form is a DuckDB extension, translated by CheckNamedSubpath for a whole column only.
-		if (!top_level || !column) {
-			throw NotImplementedException("element_id(%s) of the path variable %s is only supported as a whole "
-			                              "column of the COLUMNS clause",
-			                              variable, variable);
-		}
+		// The path form is a DuckPGQ extension, translated by CheckNamedSubpath.
+		PGQCheckPathFunction("element_id", variable, column);
 		return;
 	}
 	auto table = context.element_tables.find(variable);
@@ -203,7 +226,8 @@ static void PGQRewriteLambda(LambdaExpression &lambda, const PGQMatchFunctionCon
 	PGQRewriteExpression(lambda.RightMutable(), body_context, column, false, local_edge);
 }
 
-// Rewrites ELEMENT_ID(<element variable>), MATCHNUM() and bare element variables in [expression]. [column] is set
+// Rewrites ELEMENT_ID(<element variable>), MATCHNUM() and bare element variables in [expression], and rejects a
+// function of a path variable outside the COLUMNS clause. [column] is set
 // for an expression of the COLUMNS clause, [top_level] for the whole expression of a column. Inside the WHERE of a
 // quantified edge, [local_edge] is that edge's variable, which there denotes the one edge the WHERE is evaluated for.
 static void PGQRewriteExpression(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
@@ -236,6 +260,13 @@ static void PGQRewriteExpression(unique_ptr<ParsedExpression> &expression, const
 	if (function_name == "element_id") {
 		PGQRewriteElementId(expression, context, column, top_level, local_edge);
 		return;
+	}
+	if (function_name == "path_length" || function_name == "vertices" || function_name == "edges") {
+		auto path_variable = PGQPathVariableOf(expression->Cast<FunctionExpression>(), context);
+		if (!path_variable.empty()) {
+			PGQCheckPathFunction(function_name, path_variable, column);
+			return;
+		}
 	}
 	recurse();
 }
