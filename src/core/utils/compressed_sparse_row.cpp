@@ -7,6 +7,13 @@
 
 namespace duckdb {
 
+void CSR::InitializeWithoutEdges() {
+	D_ASSERT(initialized_v && !initialized_e);
+	// The degrees of v may count edges whose other end has no vertex; none of them was inserted
+	std::fill(v, v + vsize, 0);
+	initialized_e = true;
+}
+
 string CSR::ToString() const {
 	std::ostringstream result;
 
@@ -229,12 +236,17 @@ static string CSRUndirectedDegreeSQL(const PropertyGraphTable &edge_table, const
 	       ") unique_edges GROUP BY dense_id";
 }
 
+//! Every vertex (named [binding]) passes through create_csr_vertex, those without edges with a degree of 0, so that
+//! the CSR exists also when the edge table has no rows and create_csr_edge never runs.
 static string CSRUndirectedCSRVertexSQL(const PropertyGraphTable &edge_table, const string &binding, int32_t csr_id = 0,
                                         const string &edge_query = "") {
 	std::ostringstream query;
 	query << "SELECT multiply(2, sum(create_csr_vertex(" << csr_id << ", ("
-	      << DuckPGQSQL::CountTable(*edge_table.source_pg_table, binding, edge_table.source_pk[0])
-	      << "), sub.dense_id, sub.cnt))) FROM (" << CSRUndirectedDegreeSQL(edge_table, edge_query, false) << ") sub";
+	      << DuckPGQSQL::CountTable(*edge_table.source_pg_table, binding, edge_table.source_pk[0]) << "), "
+	      << DuckPGQSQL::Column(string("rowid"), binding) << ", coalesce(degree.cnt, 0)))) FROM "
+	      << DuckPGQSQL::TableRef(*edge_table.source_pg_table, binding) << " LEFT JOIN ("
+	      << CSRUndirectedDegreeSQL(edge_table, edge_query, false)
+	      << ") degree ON degree.dense_id = " << DuckPGQSQL::Column(string("rowid"), binding);
 	return query.str();
 }
 
