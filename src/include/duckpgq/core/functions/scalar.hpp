@@ -10,9 +10,11 @@ struct CoreScalarFunctions {
 		RegisterCSRDeletionScalarFunction(loader);
 		RegisterDijkstraScalarFunction(loader);
 		RegisterGetCSRWTypeScalarFunction(loader);
+		RegisterGraphColoringScalarFunction(loader);
 		RegisterIterativeLengthScalarFunction(loader);
 		RegisterIterativeLength2ScalarFunction(loader);
 		RegisterIterativeLengthBidirectionalScalarFunction(loader);
+		RegisterKHopNeighborhoodScalarFunction(loader);
 		RegisterLocalClusteringCoefficientScalarFunction(loader);
 		RegisterReachabilityScalarFunction(loader);
 		RegisterShortestPathScalarFunction(loader);
@@ -28,9 +30,11 @@ private:
 	static void RegisterCSRDeletionScalarFunction(ExtensionLoader &loader);
 	static void RegisterDijkstraScalarFunction(ExtensionLoader &loader);
 	static void RegisterGetCSRWTypeScalarFunction(ExtensionLoader &loader);
+	static void RegisterGraphColoringScalarFunction(ExtensionLoader &loader);
 	static void RegisterIterativeLengthScalarFunction(ExtensionLoader &loader);
 	static void RegisterIterativeLength2ScalarFunction(ExtensionLoader &loader);
 	static void RegisterIterativeLengthBidirectionalScalarFunction(ExtensionLoader &loader);
+	static void RegisterKHopNeighborhoodScalarFunction(ExtensionLoader &loader);
 	static void RegisterLocalClusteringCoefficientScalarFunction(ExtensionLoader &loader);
 	static void RegisterReachabilityScalarFunction(ExtensionLoader &loader);
 	static void RegisterShortestPathScalarFunction(ExtensionLoader &loader);
