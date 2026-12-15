@@ -28,10 +28,14 @@ optional_ptr<TableCatalogEntry> GetPropertyGraphTableEntry(ClientContext &contex
 optional_ptr<TableCatalogEntry> TryGetTableEntry(ClientContext &context, const QualifiedName &name);
 //! TryGetTableEntry for the table an element table refers to
 optional_ptr<TableCatalogEntry> TryGetPropertyGraphTableEntry(ClientContext &context, const PropertyGraphTable &table);
+//! The VARCHAR argument [index] of the table function [function_name]. Throws an InvalidInputException naming the
+//! function and [argument_name] when it is NULL.
+string GetStringArgument(const TableFunctionBindInput &input, idx_t index, const string &function_name,
+                         const string &argument_name);
 //! The input of the graph algorithm [function_name]: the edge table labelled by its third argument in the property
 //! graph named by its first (qualified or not), checked to have the vertex table labelled by its second argument as
-//! both its source and its destination. Throws a BinderException when any of them does not exist or the edge table
-//! has an endpoint in another vertex table.
+//! both its source and its destination. Throws an InvalidInputException when one of the three arguments is NULL, a
+//! BinderException when any of them does not exist or the edge table has an endpoint in another vertex table.
 shared_ptr<PropertyGraphTable> ValidateVertexAndEdgeTable(ClientContext &context, const TableFunctionBindInput &input,
                                                           const string &function_name);
 //! SELECT of every source vertex's key and [function_name](csr_id, rowid[, extra_arguments]) AS [function_alias], made

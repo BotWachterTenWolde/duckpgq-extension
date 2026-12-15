@@ -86,11 +86,20 @@ static void CheckEdgeEndpoint(const PropertyGraphTable &edge_table, const string
 	                      endpoint_table.table_name.GetIdentifierName(), vertex_table.table_name.GetIdentifierName());
 }
 
+string GetStringArgument(const TableFunctionBindInput &input, idx_t index, const string &function_name,
+                         const string &argument_name) {
+	auto &value = input.inputs[index];
+	if (value.IsNull()) {
+		throw InvalidInputException("%s: the %s must not be NULL", function_name, argument_name);
+	}
+	return StringValue::Get(value);
+}
+
 shared_ptr<PropertyGraphTable> ValidateVertexAndEdgeTable(ClientContext &context, const TableFunctionBindInput &input,
                                                           const string &function_name) {
-	auto graph_name = StringValue::Get(input.inputs[0]);
-	auto node_label = StringUtil::Lower(StringValue::Get(input.inputs[1]));
-	auto edge_label = StringUtil::Lower(StringValue::Get(input.inputs[2]));
+	auto graph_name = GetStringArgument(input, 0, function_name, "property graph name");
+	auto node_label = StringUtil::Lower(GetStringArgument(input, 1, function_name, "vertex label"));
+	auto edge_label = StringUtil::Lower(GetStringArgument(input, 2, function_name, "edge label"));
 	auto &pg_info = *GetDuckPGQState(context)->GetPropertyGraph(context, QualifiedName::Parse(graph_name));
 	auto vertex_pg_entry = pg_info.GetTableByLabel(node_label, true, true);
 	auto edge_pg_entry = pg_info.GetTableByLabel(edge_label, true, false);
