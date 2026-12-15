@@ -15,16 +15,14 @@ unique_ptr<TableRef> DijkstraFunction::DijkstraBindReplace(ClientContext &contex
 			throw InvalidInputException("dijkstra: the graph, labels and weight property must not be NULL");
 		}
 	}
-	auto pg_name = StringValue::Get(input.inputs[0]);
-	auto node_table = StringUtil::Lower(StringValue::Get(input.inputs[1]));
-	auto edge_table = StringUtil::Lower(StringValue::Get(input.inputs[2]));
 	auto weight_property = StringValue::Get(input.inputs[3]);
 	auto &source_key = input.inputs[4];
 	if (source_key.IsNull()) {
 		throw InvalidInputException("dijkstra: the source vertex must not be NULL");
 	}
 
-	auto edge_pg_entry = ValidateVertexAndEdgeTable(context, pg_name, node_table, edge_table);
+	auto edge_pg_entry = ValidateVertexAndEdgeTable(context, input, "dijkstra");
+	auto edge_table = StringUtil::Lower(StringValue::Get(input.inputs[2]));
 
 	auto weight_column = edge_pg_entry->FindPropertyColumn(Identifier(weight_property));
 	if (!weight_column) {

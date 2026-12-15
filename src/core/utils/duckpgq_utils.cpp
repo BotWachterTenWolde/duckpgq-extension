@@ -86,8 +86,11 @@ static void CheckEdgeEndpoint(const PropertyGraphTable &edge_table, const string
 	                      endpoint_table.table_name.GetIdentifierName(), vertex_table.table_name.GetIdentifierName());
 }
 
-shared_ptr<PropertyGraphTable> ValidateVertexAndEdgeTable(ClientContext &context, const string &graph_name,
-                                                          const string &node_label, const string &edge_label) {
+shared_ptr<PropertyGraphTable> ValidateVertexAndEdgeTable(ClientContext &context, const TableFunctionBindInput &input,
+                                                          const string &function_name) {
+	auto graph_name = StringValue::Get(input.inputs[0]);
+	auto node_label = StringUtil::Lower(StringValue::Get(input.inputs[1]));
+	auto edge_label = StringUtil::Lower(StringValue::Get(input.inputs[2]));
 	auto &pg_info = *GetDuckPGQState(context)->GetPropertyGraph(context, QualifiedName::Parse(graph_name));
 	auto vertex_pg_entry = pg_info.GetTableByLabel(node_label, true, true);
 	auto edge_pg_entry = pg_info.GetTableByLabel(edge_label, true, false);

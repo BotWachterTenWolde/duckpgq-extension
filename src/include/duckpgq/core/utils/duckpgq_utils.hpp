@@ -11,6 +11,7 @@ namespace duckdb {
 
 class TableCatalogEntry;
 class BindScalarFunctionInput;
+struct TableFunctionBindInput;
 
 #define LANE_LIMIT         512
 #define VISIT_SIZE_DIVISOR 2
@@ -27,11 +28,12 @@ optional_ptr<TableCatalogEntry> GetPropertyGraphTableEntry(ClientContext &contex
 optional_ptr<TableCatalogEntry> TryGetTableEntry(ClientContext &context, const QualifiedName &name);
 //! TryGetTableEntry for the table an element table refers to
 optional_ptr<TableCatalogEntry> TryGetPropertyGraphTableEntry(ClientContext &context, const PropertyGraphTable &table);
-//! The edge table [edge_label] of the property graph [graph_name] (qualified or not), checked to have the vertex table
-//! [node_label] as both its source and its destination: the input of a graph algorithm. Throws a BinderException when
-//! any of them does not exist or the edge table has an endpoint in another vertex table.
-shared_ptr<PropertyGraphTable> ValidateVertexAndEdgeTable(ClientContext &context, const string &graph_name,
-                                                          const string &node_label, const string &edge_label);
+//! The input of the graph algorithm [function_name]: the edge table labelled by its third argument in the property
+//! graph named by its first (qualified or not), checked to have the vertex table labelled by its second argument as
+//! both its source and its destination. Throws a BinderException when any of them does not exist or the edge table
+//! has an endpoint in another vertex table.
+shared_ptr<PropertyGraphTable> ValidateVertexAndEdgeTable(ClientContext &context, const TableFunctionBindInput &input,
+                                                          const string &function_name);
 //! SELECT of every source vertex's key and [function_name](csr_id, rowid[, extra_arguments]) AS [function_alias], made
 //! to depend on the CSR CTE csr_cte
 unique_ptr<SelectNode> CreateSelectNode(const shared_ptr<PropertyGraphTable> &edge_pg_entry,
