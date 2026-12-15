@@ -153,7 +153,7 @@ CREATE PROPERTY GRAPH g_empty VERTEX TABLES (v) EDGE TABLES (no_edges SOURCE KEY
 statement error
 FROM k_core('g_empty', 'v', 'no_edges');
 ----
-Constraint Error: CSR not found. Is the graph populated?
+Invalid Input Error: CSR not found. Is the graph populated?
 
 # The working arrays of the decomposition are counted against memory_limit and released at the end of the query.
 # With two million vertices they need about 30 MiB on top of the CSR, which weakly_connected_component builds alike.

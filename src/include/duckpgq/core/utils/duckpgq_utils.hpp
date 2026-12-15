@@ -10,12 +10,16 @@
 namespace duckdb {
 
 class TableCatalogEntry;
+class BindScalarFunctionInput;
 
 #define LANE_LIMIT         512
 #define VISIT_SIZE_DIVISOR 2
 
 // Function to get DuckPGQState from ClientContext
 shared_ptr<DuckPGQState> GetDuckPGQState(ClientContext &context, bool throw_error_not_found = false);
+//! The CSR id in the first argument of a CSR scalar function, which must be a constant that is not NULL. The CSR is
+//! registered to be dropped at the end of the query.
+int32_t BindCSRId(BindScalarFunctionInput &input);
 //! The catalog entry of the table an element table refers to, or null when nothing has its name. Throws a
 //! CatalogException when the name is not a table (e.g. a view), a BinderException when its catalog does not exist.
 optional_ptr<TableCatalogEntry> GetPropertyGraphTableEntry(ClientContext &context, const PropertyGraphTable &table);
@@ -28,6 +32,13 @@ optional_ptr<TableCatalogEntry> TryGetPropertyGraphTableEntry(ClientContext &con
 //! any of them does not exist or the edge table has an endpoint in another vertex table.
 shared_ptr<PropertyGraphTable> ValidateVertexAndEdgeTable(ClientContext &context, const string &graph_name,
                                                           const string &node_label, const string &edge_label);
+//! The edge table of a single-source algorithm [function_name](graph, vertex_label, edge_label, ...) whose source
+//! vertex key is inputs[source_index]: throws an InvalidInputException for a NULL graph, label or source, and a
+//! BinderException as ValidateVertexAndEdgeTable does.
+shared_ptr<PropertyGraphTable> ValidateSingleSourceEdgeTable(ClientContext &context, const string &function_name,
+                                                             const vector<Value> &inputs, idx_t source_index);
+//! Scalar subquery of the rowid of the vertex of [vertex_table] whose [key] equals [source]; NULL when there is none
+string SourceVertexRowidSQL(const PropertyGraphTable &vertex_table, const Identifier &key, const Value &source);
 //! SELECT of every source vertex's key and [function_name](csr_id, rowid[, extra_arguments]) AS [function_alias], made
 //! to depend on the CSR CTE csr_cte
 unique_ptr<SelectNode> CreateSelectNode(const shared_ptr<PropertyGraphTable> &edge_pg_entry,

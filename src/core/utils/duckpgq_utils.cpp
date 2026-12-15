@@ -14,8 +14,25 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/scalar_function.hpp"
 
 namespace duckdb {
+
+int32_t BindCSRId(BindScalarFunctionInput &input) {
+	auto &context = input.GetClientContext();
+	auto &arguments = input.GetArguments();
+	if (!arguments[0]->IsFoldable()) {
+		throw InvalidInputException("Id must be constant.");
+	}
+	auto id = ExpressionExecutor::EvaluateScalar(context, *arguments[0]);
+	if (id.IsNull()) {
+		throw InvalidInputException("Id must not be NULL.");
+	}
+	auto csr_id = id.GetValue<int32_t>();
+	GetDuckPGQState(context)->csr_to_delete.insert(csr_id);
+	return csr_id;
+}
 
 static QualifiedName PropertyGraphTableName(const PropertyGraphTable &table) {
 	return QualifiedName(table.catalog_name, table.schema_name, table.table_name);
@@ -78,6 +95,29 @@ shared_ptr<PropertyGraphTable> ValidateVertexAndEdgeTable(ClientContext &context
 	CheckEdgeEndpoint(*edge_pg_entry, "source", *edge_pg_entry->source_pg_table, *vertex_pg_entry);
 	CheckEdgeEndpoint(*edge_pg_entry, "destination", *edge_pg_entry->destination_pg_table, *vertex_pg_entry);
 	return edge_pg_entry;
+}
+
+shared_ptr<PropertyGraphTable> ValidateSingleSourceEdgeTable(ClientContext &context, const string &function_name,
+                                                             const vector<Value> &inputs, idx_t source_index) {
+	static constexpr idx_t GRAPH_AND_LABEL_COUNT = 3;
+	for (idx_t i = 0; i < GRAPH_AND_LABEL_COUNT; i++) {
+		if (inputs[i].IsNull()) {
+			throw InvalidInputException("%s: the graph and labels must not be NULL", function_name);
+		}
+	}
+	if (inputs[source_index].IsNull()) {
+		throw InvalidInputException("%s: the source vertex must not be NULL", function_name);
+	}
+	auto pg_name = StringValue::Get(inputs[0]);
+	auto node_label = StringUtil::Lower(StringValue::Get(inputs[1]));
+	auto edge_label = StringUtil::Lower(StringValue::Get(inputs[2]));
+	return ValidateVertexAndEdgeTable(context, pg_name, node_label, edge_label);
+}
+
+string SourceVertexRowidSQL(const PropertyGraphTable &vertex_table, const Identifier &key, const Value &source) {
+	return "(SELECT " + DuckPGQSQL::Column(string("rowid"), string("__src")) + " FROM " +
+	       DuckPGQSQL::TableRef(vertex_table, string("__src")) + " WHERE " + DuckPGQSQL::Column(key, string("__src")) +
+	       " = " + source.ToSQLString() + ")";
 }
 
 unique_ptr<SelectNode> CreateSelectNode(const shared_ptr<PropertyGraphTable> &edge_pg_entry,

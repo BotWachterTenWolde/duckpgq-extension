@@ -1,6 +1,7 @@
 set(EXTENSION_SOURCES
     ${EXTENSION_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/cheapest_path_length_function_data.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/graph_coloring_function_data.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/iterative_length_function_data.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/k_core_function_data.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/leiden_function_data.cpp

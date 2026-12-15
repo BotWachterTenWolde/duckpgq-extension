@@ -1,7 +1,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckpgq/common.hpp"
 #include "duckpgq/core/functions/function_data/k_core_function_data.hpp"
-#include "duckpgq/core/utils/compressed_sparse_row.hpp"
+#include "duckpgq/core/utils/csr_vertex_values.hpp"
 #include "duckpgq/core/utils/duckpgq_utils.hpp"
 #include "duckpgq/core/utils/interrupt_checker.hpp"
 
@@ -13,13 +13,12 @@ namespace duckdb {
 // (O(n + m)): vertices are processed in order of their remaining degree, and processing a vertex lowers the
 // remaining degree of each neighbour that still has a higher one. The degree a vertex has when it is processed is its
 // core number. A self-loop is not a neighbour. The undirected CSR holds each neighbour of a vertex once, so parallel
-// edges and the two directions of a pair are already merged. deg is counted against memory in deg_memory.
-static void ComputeCoreNumbers(ClientContext &context, const CSR &csr, int64_t n, vector<int64_t> &deg,
-                               DuckPGQMemoryReservation &deg_memory) {
-	const auto &v = csr.v;
-	const auto &e = csr.e;
-	deg_memory.Reserve<int64_t>(n);
-	deg.assign(n, 0);
+// edges and the two directions of a pair are already merged. deg has vertex_count elements and ends up holding the
+// core numbers.
+static void ComputeCoreNumbers(ClientContext &context, const int64_t *v, const vector<int64_t> &e, idx_t vertex_count,
+                               vector<int64_t> &deg) {
+	D_ASSERT(deg.size() == vertex_count);
+	const auto n = NumericCast<int64_t>(vertex_count);
 	int64_t max_degree = 0;
 	for (int64_t i = 0; i < n; i++) {
 		int64_t d = 0;
@@ -87,37 +86,25 @@ static void ComputeCoreNumbers(ClientContext &context, const CSR &csr, int64_t n
 static void KCoreFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &info = func_expr.BindInfo()->Cast<KCoreFunctionData>();
-	auto duckpgq_state = GetDuckPGQState(info.context);
+	auto &context = state.GetContext();
 
-	auto csr_entry = duckpgq_state->csr_list.find(info.csr_id);
-	if (csr_entry == duckpgq_state->csr_list.end()) {
-		throw ConstraintException("CSR not found. Is the graph populated?");
-	}
-	auto &csr = *csr_entry->second;
-	if (!(csr.initialized_v && csr.initialized_e)) {
-		throw ConstraintException("Need to initialize CSR before doing k-core decomposition.");
-	}
-	// The CSR has two padding entries after the last vertex.
-	const int64_t n = static_cast<int64_t>(csr.vsize) - 2;
-
-	if (!info.computed) {
-		std::lock_guard<std::mutex> guard(info.k_core_lock);
-		if (!info.computed) {
-			ComputeCoreNumbers(info.context, csr, n, info.core_numbers, info.memory);
-			info.computed = true;
-		}
-	}
-
-	LookUpVertexValues(args.data[1], args.size(), info.core_numbers, result);
-	duckpgq_state->csr_to_delete.insert(info.csr_id);
+	auto &core_numbers = ComputeCSRVertexValues(
+	    context, info.csr_id, "k_core",
+	    [&](const int64_t *v, const vector<int64_t> &e, idx_t vertex_count, vector<int64_t> &values) {
+		    ComputeCoreNumbers(context, v, e, vertex_count, values);
+	    });
+	LookUpVertexValues(args.data[1], args.size(), core_numbers, result);
 }
 
 //------------------------------------------------------------------------------
 // Register functions
 //------------------------------------------------------------------------------
 void CoreScalarFunctions::RegisterKCoreScalarFunction(ExtensionLoader &loader) {
-	loader.RegisterFunction(ScalarFunction("k_core", {LogicalType::INTEGER, LogicalType::BIGINT}, LogicalType::BIGINT,
-	                                       KCoreFunction, KCoreFunctionData::KCoreBind));
+	ScalarFunction function("k_core", {LogicalType::INTEGER, LogicalType::BIGINT}, LogicalType::BIGINT, KCoreFunction,
+	                        KCoreFunctionData::KCoreBind);
+	// A CSR id that is not a CSR of the query is reported as an error.
+	function.SetFallible();
+	loader.RegisterFunction(function);
 }
 
 } // namespace duckdb
