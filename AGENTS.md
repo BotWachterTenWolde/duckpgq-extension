@@ -289,8 +289,8 @@ Not tracked:
 - **`CSR` keeps `v` as a raw `new[]` array** of `atomic<int64_t>`, read through `reinterpret_cast<int64_t *>`. It
   should own its arrays through an owning type or a buffer-manager allocation: cwida/duckpgq-extension#434,
   cwida/duckpgq-extension#428.
-- **Algorithm state lives in bind data.** `WeaklyConnectedComponentFunctionData` and
-  `StronglyConnectedComponentFunctionData` hold the
+- **Algorithm state lives in bind data.** `WeaklyConnectedComponentFunctionData`,
+  `StronglyConnectedComponentFunctionData` and `LeidenFunctionData` hold the
   result arrays, flags and mutexes and change them during execution, and every `*FunctionData` keeps a
   `ClientContext &`. It should move to an execution state with tracked memory: cwida/duckpgq-extension#435.
 - **Errors of the wrong kind.** The CSR functions report a missing CSR as `ConstraintException`, and
