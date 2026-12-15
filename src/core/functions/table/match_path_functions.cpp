@@ -2,8 +2,10 @@
 #include "duckpgq/core/functions/table/match_element_rewrite.hpp"
 
 #include "duckpgq/parser/subpath_element.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 
 #include <functional>
@@ -33,6 +35,31 @@ static unique_ptr<ParsedExpression> PGQPathFunctionExpression(const string &func
 	return path;
 }
 
+// Declared ahead of its definition below because it and PGQReplacePathFunctionsInLambda call each other.
+static bool PGQReplacePathFunctions(unique_ptr<ParsedExpression> &expression,
+                                    const case_insensitive_set_t &path_variables,
+                                    const std::function<unique_ptr<ParsedExpression>()> &make_path);
+
+// Replaces the path-function calls in the body of [lambda], in which its parameters shadow the path variables of the
+// same name, as in PGQRewriteLambda.
+static bool PGQReplacePathFunctionsInLambda(LambdaExpression &lambda, const case_insensitive_set_t &path_variables,
+                                            const std::function<unique_ptr<ParsedExpression>()> &make_path) {
+	string error;
+	auto parameters = lambda.ExtractColumnRefExpressions(error);
+	if (!error.empty()) {
+		// DuckDB reports the invalid parameter list.
+		return false;
+	}
+	auto body_variables = path_variables;
+	for (auto &parameter : parameters) {
+		body_variables.erase(parameter.get().Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName());
+	}
+	if (body_variables.empty()) {
+		return false;
+	}
+	return PGQReplacePathFunctions(lambda.RightMutable(), body_variables, make_path);
+}
+
 // Replaces every call of a path function on [path_variables] in [expression], nested calls included; [make_path]
 // builds the list of the path's rowids. Returns whether a call was replaced.
 static bool PGQReplacePathFunctions(unique_ptr<ParsedExpression> &expression,
@@ -44,6 +71,9 @@ static bool PGQReplacePathFunctions(unique_ptr<ParsedExpression> &expression,
 		expression = PGQPathFunctionExpression(call.function_name, make_path());
 		expression->SetAlias(alias);
 		return true;
+	}
+	if (expression->GetExpressionClass() == ExpressionClass::LAMBDA) {
+		return PGQReplacePathFunctionsInLambda(expression->Cast<LambdaExpression>(), path_variables, make_path);
 	}
 	bool replaced = false;
 	ParsedExpressionIterator::EnumerateChildren(*expression, [&](unique_ptr<ParsedExpression> &child) {

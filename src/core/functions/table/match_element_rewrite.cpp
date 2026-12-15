@@ -215,7 +215,7 @@ static void PGQRewriteElementReference(unique_ptr<ParsedExpression> &expression,
 static void PGQRewriteExpression(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
                                  bool column, bool top_level, const string &local_edge);
 
-// Rewrites the body of [lambda], in which its parameters shadow the element variables of the same name.
+// Rewrites the body of [lambda], in which its parameters shadow the element and path variables of the same name.
 static void PGQRewriteLambda(LambdaExpression &lambda, const PGQMatchFunctionContext &context, bool column,
                              const string &local_edge) {
 	string error;
@@ -226,8 +226,9 @@ static void PGQRewriteLambda(LambdaExpression &lambda, const PGQMatchFunctionCon
 	}
 	auto body_context = context;
 	for (auto &parameter : parameters) {
-		body_context.element_struct_sql.erase(
-		    parameter.get().Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName());
+		auto name = parameter.get().Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName();
+		body_context.element_struct_sql.erase(name);
+		body_context.path_variables.erase(name);
 	}
 	PGQRewriteExpression(lambda.RightMutable(), body_context, column, false, local_edge);
 }

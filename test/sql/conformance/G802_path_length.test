@@ -54,6 +54,41 @@ FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person WHERE a.id = 1)-[k:knows]->
 3	1.0	far
 4	1.5	far
 
+# The path variable is matched case-insensitively, as every variable.
+query II
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person WHERE a.id = 1)-[k:knows]->+(b:person)
+    COLUMNS (b.id, path_length(P) AS hops)) ORDER BY id;
+----
+2	1
+3	2
+4	3
+
+# Inside the body of a lambda.
+query IT
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person WHERE a.id = 1)-[k:knows]->+(b:person)
+    COLUMNS (b.id, list_transform([1, 2], lambda x: x + path_length(p)) AS shifted)) ORDER BY id;
+----
+2	[2, 3]
+3	[3, 4]
+4	[4, 5]
+
+# A lambda parameter shadows the path variable of the same name: in the body, path_length(p) is a call of the macro on
+# the list element, in the COLUMNS clause and in the graph pattern WHERE alike.
+statement ok
+CREATE MACRO path_length(l) AS len(l) * 100;
+
+query IIT
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person WHERE a.id = 1)-[k:knows]->+(b:person)
+    WHERE len(list_filter([[1, 2]], lambda p: path_length(p) > 100)) = 1
+    COLUMNS (b.id, path_length(p) AS hops, list_transform([[1, 2]], lambda p: path_length(p)) AS shadowed)) ORDER BY id;
+----
+2	1	[200]
+3	2	[200]
+4	3	[200]
+
+statement ok
+DROP MACRO path_length;
+
 # Without AS, the column is named after the expression as written.
 query II
 SELECT id, "(path_length(p) * 2)" FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person WHERE a.id = 1)-[k:knows]->+(b:person)
@@ -96,6 +131,13 @@ FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person WHERE a.id = 1)-[k:knows]->
     COLUMNS (b.id));
 ----
 Binder Error: path_length(p) can only be used in the COLUMNS clause of GRAPH_TABLE
+
+# The error names the variable as written.
+statement error
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person WHERE a.id = 1)-[k:knows]->+(b:person) WHERE path_length(P) < 3
+    COLUMNS (b.id));
+----
+Binder Error: path_length(P) can only be used in the COLUMNS clause of GRAPH_TABLE
 
 statement error
 FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person WHERE a.id = 1)-[k:knows]->+(b:person WHERE path_length(p) < 3)
