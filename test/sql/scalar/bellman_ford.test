@@ -220,7 +220,7 @@ Invalid Input Error: bellman_ford: the source vertex must not be NULL
 statement error
 SELECT * FROM bellman_ford('pg', NULL, 'know', 'w', 0);
 ----
-Invalid Input Error: bellman_ford: the graph, labels and weight property must not be NULL
+Invalid Input Error: bellman_ford: the vertex label must not be NULL
 
 statement error
 SELECT * FROM bellman_ford('nopg', 'student', 'know', 'w', 0);

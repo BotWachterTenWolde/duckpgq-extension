@@ -10,12 +10,17 @@
 namespace duckdb {
 
 class TableCatalogEntry;
+class BindScalarFunctionInput;
+struct TableFunctionBindInput;
 
 #define LANE_LIMIT         512
 #define VISIT_SIZE_DIVISOR 2
 
 // Function to get DuckPGQState from ClientContext
 shared_ptr<DuckPGQState> GetDuckPGQState(ClientContext &context, bool throw_error_not_found = false);
+//! The CSR id in the first argument of a CSR scalar function, which must be a constant that is not NULL. The CSR is
+//! registered to be dropped at the end of the query.
+int32_t BindCSRId(BindScalarFunctionInput &input);
 //! The catalog entry of the table an element table refers to, or null when nothing has its name. Throws a
 //! CatalogException when the name is not a table (e.g. a view), a BinderException when its catalog does not exist.
 optional_ptr<TableCatalogEntry> GetPropertyGraphTableEntry(ClientContext &context, const PropertyGraphTable &table);
@@ -23,11 +28,23 @@ optional_ptr<TableCatalogEntry> GetPropertyGraphTableEntry(ClientContext &contex
 optional_ptr<TableCatalogEntry> TryGetTableEntry(ClientContext &context, const QualifiedName &name);
 //! TryGetTableEntry for the table an element table refers to
 optional_ptr<TableCatalogEntry> TryGetPropertyGraphTableEntry(ClientContext &context, const PropertyGraphTable &table);
-//! The edge table [edge_label] of the property graph [graph_name] (qualified or not), checked to have the vertex table
-//! [node_label] as both its source and its destination: the input of a graph algorithm. Throws a BinderException when
-//! any of them does not exist or the edge table has an endpoint in another vertex table.
-shared_ptr<PropertyGraphTable> ValidateVertexAndEdgeTable(ClientContext &context, const string &graph_name,
-                                                          const string &node_label, const string &edge_label);
+//! The VARCHAR argument [index] of the table function [function_name]. Throws an InvalidInputException naming the
+//! function and [argument_name] when it is NULL.
+string GetStringArgument(const TableFunctionBindInput &input, idx_t index, const string &function_name,
+                         const string &argument_name);
+//! The input of the graph algorithm [function_name]: the edge table labelled by its third argument in the property
+//! graph named by its first (qualified or not), checked to have the vertex table labelled by its second argument as
+//! both its source and its destination. Throws an InvalidInputException when one of the three arguments is NULL, a
+//! BinderException when any of them does not exist or the edge table has an endpoint in another vertex table.
+shared_ptr<PropertyGraphTable> ValidateVertexAndEdgeTable(ClientContext &context, const TableFunctionBindInput &input,
+                                                          const string &function_name);
+//! ValidateVertexAndEdgeTable for a single-source algorithm whose source vertex key is argument [source_index]. Throws
+//! an InvalidInputException when the source is NULL, after the checks of the three other arguments.
+shared_ptr<PropertyGraphTable> ValidateSingleSourceEdgeTable(ClientContext &context,
+                                                             const TableFunctionBindInput &input,
+                                                             const string &function_name, idx_t source_index);
+//! Scalar subquery of the rowid of the vertex of [vertex_table] whose [key] equals [source]; NULL when there is none
+string SourceVertexRowidSQL(const PropertyGraphTable &vertex_table, const Identifier &key, const Value &source);
 //! SELECT of every source vertex's key and [function_name](csr_id, rowid[, extra_arguments]) AS [function_alias], made
 //! to depend on the CSR CTE csr_cte
 unique_ptr<SelectNode> CreateSelectNode(const shared_ptr<PropertyGraphTable> &edge_pg_entry,
