@@ -64,6 +64,27 @@ select count(*) from pagerank(pg, nostudent, know);
 ----
 Binder Error: Label 'nostudent' not found. Did you mean the vertex label 'student'?
 
+# The scalar function behind the table function needs the id of a built CSR of the query
+statement error
+SELECT pagerank(99, 0);
+----
+Invalid Input Error: CSR not found. Is the graph populated?
+
+statement error
+SELECT c.t + pagerank(42, 0) FROM (SELECT create_csr_vertex(42, 1, 0, 0) AS t) c;
+----
+Invalid Input Error: Need to initialize CSR before running pagerank.
+
+statement error
+SELECT pagerank(id::INTEGER, id) FROM student;
+----
+Invalid Input Error: Id must be constant.
+
+# DuckDB folds a call with a constant NULL argument to NULL before the function is bound
+query I
+SELECT pagerank(NULL::INTEGER, 0);
+----
+NULL
 
 statement ok
 CREATE OR REPLACE TABLE Student (
