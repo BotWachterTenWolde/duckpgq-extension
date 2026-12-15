@@ -11,7 +11,7 @@ namespace duckdb {
 
 unique_ptr<TableRef> DijkstraFunction::DijkstraBindReplace(ClientContext &context, TableFunctionBindInput &input) {
 	auto edge_pg_entry = ValidateVertexAndEdgeTable(context, input, "dijkstra");
-	auto edge_table = StringUtil::Lower(StringValue::Get(input.inputs[2]));
+	auto edge_table = edge_pg_entry->main_label.GetIdentifierName();
 	auto weight_property = GetStringArgument(input, 3, "dijkstra", "weight property");
 	auto &source_key = input.inputs[4];
 	if (source_key.IsNull()) {
