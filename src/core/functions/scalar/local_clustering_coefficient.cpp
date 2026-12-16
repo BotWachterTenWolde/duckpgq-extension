@@ -25,13 +25,18 @@ static void LocalClusteringCoefficientFunction(DataChunk &args, ExpressionState 
 	int64_t *v = reinterpret_cast<int64_t *>(duckpgq_state->csr_list[info.csr_id]->v);
 	vector<int64_t> &e = duckpgq_state->csr_list[info.csr_id]->e;
 	size_t v_size = duckpgq_state->csr_list[info.csr_id]->vsize;
+	// Only the vertices have a coefficient, not the padding entries of v
+	auto vertex_count = static_cast<int64_t>(duckpgq_state->csr_list[info.csr_id]->VertexCount());
 	DuckPGQBitmap neighbors(v_size);
 	InterruptChecker interrupt(state.GetContext());
 
 	UnaryExecutor::Execute<int64_t, float>(args.data[1], result, args.size(), [&](int64_t src_node) {
+		if (src_node < 0 || src_node >= vertex_count) {
+			return optional<float>();
+		}
 		int64_t number_of_edges = v[src_node + 1] - v[src_node];
 		if (number_of_edges < 2) {
-			return static_cast<float>(0.0);
+			return optional<float>(0.0f);
 		}
 		neighbors.reset();
 		for (int64_t offset = v[src_node]; offset < v[src_node + 1]; offset++) {
@@ -52,7 +57,7 @@ static void LocalClusteringCoefficientFunction(DataChunk &args, ExpressionState 
 		interrupt.Step(NumericCast<idx_t>(edges_read));
 
 		const float num_edges_float = static_cast<float>(number_of_edges);
-		return static_cast<float>(count) / (num_edges_float * (num_edges_float - 1.0f));
+		return optional<float>(static_cast<float>(count) / (num_edges_float * (num_edges_float - 1.0f)));
 	});
 	duckpgq_state->csr_to_delete.insert(info.csr_id);
 }
