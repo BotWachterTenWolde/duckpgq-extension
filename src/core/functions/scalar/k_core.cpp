@@ -88,7 +88,7 @@ static void KCoreFunction(DataChunk &args, ExpressionState &state, Vector &resul
 	auto &info = func_expr.BindInfo()->Cast<KCoreFunctionData>();
 	auto &context = state.GetContext();
 
-	auto &core_numbers = ComputeCSRVertexValues(
+	auto &core_numbers = ComputeCSRVertexValues<int64_t>(
 	    context, info.csr_id, "k_core",
 	    [&](const int64_t *v, const vector<int64_t> &e, idx_t vertex_count, vector<int64_t> &values) {
 		    ComputeCoreNumbers(context, v, e, vertex_count, values);
