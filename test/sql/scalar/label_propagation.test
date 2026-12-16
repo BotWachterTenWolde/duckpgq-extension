@@ -262,7 +262,10 @@ statement ok
 RESET threads;
 
 # max_execution_time holds inside label_propagation. The CSR is built in a statement of its own, so that the limit
-# applies to the passes alone, which take about 0.6 s on this graph.
+# applies to the passes alone: about 20 passes until one community is left, 0.6 s in all, 12 times the limit. The
+# passes end by convergence, so the time cannot be raised with max_iterations. DuckDB also raises this error after a
+# kernel without checks returns, so the statement shows that the limit reaches the user; the checks make it stop at
+# the limit instead of after the last pass.
 statement ok
 CREATE TABLE timeout_v AS SELECT range AS id FROM range(200000);
 
@@ -282,7 +285,7 @@ statement ok
 SELECT sum(temp) FROM build_csr();
 
 statement ok
-SET max_execution_time = 200;
+SET max_execution_time = 50;
 
 statement error
 SELECT count(DISTINCT label_propagation(0, rowid, 1000000, 0)) FROM timeout_v;

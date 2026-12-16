@@ -42,9 +42,10 @@ class LabelPropagation {
 public:
 	LabelPropagation(ClientContext &context, const int64_t *v, const vector<int64_t> &e, idx_t vertex_count,
 	                 int64_t seed)
-	    : context(context), v(v), e(e), vertex_count(vertex_count), random(seed), memory(context) {
+	    : context(context), v(v), e(e), vertex_count(vertex_count), random(seed), interrupt(context), memory(context) {
 		idx_t max_degree = 0;
 		for (idx_t u = 0; u < vertex_count; u++) {
+			interrupt.Step();
 			max_degree = MaxValue(max_degree, NumericCast<idx_t>(v[u + 1] - v[u]));
 		}
 		memory.Reserve((3 * vertex_count + 2 * max_degree) * sizeof(ID));
@@ -76,9 +77,9 @@ private:
 	bool Pass() {
 		// Fisher-Yates shuffle
 		for (idx_t i = vertex_count; i > 1; i--) {
+			interrupt.Step();
 			std::swap(order[i - 1], order[RandomIndex(random, i)]);
 		}
-		InterruptChecker interrupt(context);
 		bool changed = false;
 		for (auto u : order) {
 			interrupt.Step(1 + NumericCast<idx_t>(v[u + 1] - v[u]));
@@ -136,6 +137,8 @@ private:
 	const vector<int64_t> &e;
 	idx_t vertex_count;
 	RandomEngine random;
+	//! Counts the work of every loop over the vertices or edges, so that the query can be cancelled
+	InterruptChecker interrupt;
 	//! The memory of the arrays below, counted against memory_limit
 	DuckPGQMemoryReservation memory;
 	unsafe_vector<ID> label;
