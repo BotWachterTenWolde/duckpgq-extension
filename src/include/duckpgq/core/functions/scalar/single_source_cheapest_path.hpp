@@ -7,13 +7,10 @@
 //===----------------------------------------------------------------------===//
 
 #pragma once
-#include "duckdb/common/operator/add.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckpgq/common.hpp"
 #include "duckpgq/core/utils/compressed_sparse_row.hpp"
 #include "duckpgq/core/utils/memory_reservation.hpp"
-
-#include <type_traits>
 
 namespace duckdb {
 
@@ -60,20 +57,6 @@ struct SingleSourceCheapestPathInfo final : ScalarFunctionInfo {
 	SingleSourceCheapestPathSearch<int64_t> search_bigint;
 	SingleSourceCheapestPathSearch<double> search_double;
 };
-
-//! The length of a path extended by one edge; an integer length that leaves BIGINT is an error of `function_name`.
-template <class T>
-T ExtendPathLength(const char *function_name, T length, T weight) {
-	if constexpr (std::is_integral<T>::value) {
-		T result;
-		if (!TryAddOperator::Operation<T, T, T>(length, weight, result)) {
-			throw OutOfRangeException("%s: the length of a path overflows BIGINT", function_name);
-		}
-		return result;
-	} else {
-		return length + weight;
-	}
-}
 
 //! name(csr_id, source rowid, vertex rowid, integer_weights): the length of the cheapest path from the source to the
 //! vertex in the weighted CSR, or NULL when there is none. The search runs once per query, on the first chunk.

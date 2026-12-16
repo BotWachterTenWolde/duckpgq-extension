@@ -2,6 +2,7 @@
 #include "duckpgq/core/functions/scalar/single_source_cheapest_path.hpp"
 #include <duckpgq/core/functions/scalar.hpp>
 #include <duckpgq/core/utils/interrupt_checker.hpp>
+#include <duckpgq/core/utils/weighted_search.hpp>
 
 namespace duckdb {
 
@@ -55,7 +56,7 @@ static void RunBellmanFord(ClientContext &context, const CSR &csr, int64_t verte
 			queued[vertex] = false;
 			for (int64_t index = csr.v[vertex]; index < csr.v[vertex + 1]; index++) {
 				auto neighbour = csr.e[index];
-				auto candidate = ExtendPathLength<T>("bellman_ford", dist[vertex], weights[index]);
+				auto candidate = AddPathLength(dist[vertex], weights[index], "bellman_ford");
 				if (reached[neighbour] && !(candidate < dist[neighbour])) {
 					continue;
 				}
