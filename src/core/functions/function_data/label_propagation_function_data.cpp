@@ -1,7 +1,5 @@
 #include "duckpgq/core/functions/function_data/label_propagation_function_data.hpp"
 
-#include "duckdb/execution/expression_executor.hpp"
-
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
 
 namespace duckdb {
@@ -28,19 +26,10 @@ int64_t LabelPropagationFunctionData::CheckSeed(const Value &seed) {
 	return value;
 }
 
-//! The value of the constant argument [index] of a label_propagation call
-static Value ConstantArgument(BindScalarFunctionInput &input, idx_t index, const string &name) {
-	auto &arguments = input.GetArguments();
-	if (!arguments[index]->IsFoldable()) {
-		throw InvalidInputException("The %s of label_propagation must be constant.", name);
-	}
-	return ExpressionExecutor::EvaluateScalar(input.GetClientContext(), *arguments[index]);
-}
-
 unique_ptr<FunctionData> LabelPropagationFunctionData::LabelPropagationBind(BindScalarFunctionInput &input) {
 	auto csr_id = BindCSRId(input);
-	auto max_iterations = CheckMaxIterations(ConstantArgument(input, 2, "max_iterations"));
-	auto seed = CheckSeed(ConstantArgument(input, 3, "seed"));
+	auto max_iterations = CheckMaxIterations(BindConstantArgument(input, 2, "label_propagation", "max_iterations"));
+	auto seed = CheckSeed(BindConstantArgument(input, 3, "label_propagation", "seed"));
 	return make_uniq<LabelPropagationFunctionData>(csr_id, max_iterations, seed);
 }
 

@@ -152,7 +152,8 @@ data in `src/core/functions/function_data/` (header in `src/include/duckpgq/core
 `<name>(graph, vertex_label, edge_label)` goes in `src/core/functions/table/<name>.cpp`; its `bind_replace` uses
 `ValidateVertexAndEdgeTable` (which reads the three arguments, rejects a NULL one, and finds the graph with
 `DuckPGQState::GetPropertyGraph` and the tables by label; `ValidateSingleSourceEdgeTable` also checks a source
-vertex argument, and `GetStringArgument` reads a further string argument the same way),
+vertex argument, `GetStringArgument` reads a further string argument the same way, and `GetNamedParameter` an
+option with its default),
 `CreateSelectNode`, `CreateTableFunctionSubquery` and a CSR CTE builder (`CreateDirectedCSRCTE`,
 `CreateUndirectedCSRCTE`), the way `pagerank.cpp` does. Take the CSR id from `DuckPGQState::NextCSRId` and pass it
 to both the CTE builder and `CreateSelectNode`, keep the working state out of the bind data
@@ -212,7 +213,8 @@ the result. A prepared `GRAPH_TABLE` query is tested with SQL `PREPARE` in a sql
   schema check) and `ResolvePropertyGraphName`; `StagePropertyGraph`; `TakeParseData` (the parsed DDL statement for
   its table function's bind; throws a `BinderException` when the function was called from SQL); `NextCSRId`; `GetCSR` and `TryGetCSR`
   (which takes `csr_lock`); `csr_to_delete`.
-- **Scalar kernels.** `BindCSRId` (`duckpgq_utils.hpp`) checks and registers the CSR id argument in a bind;
+- **Scalar kernels.** `BindCSRId` (`duckpgq_utils.hpp`) checks and registers the CSR id argument in a bind, and
+  `BindConstantArgument` evaluates a further argument that must be constant;
   `ComputeCSRVertexValues` (`csr_vertex_values.hpp`) computes a per-vertex result once per query into a slot that
   `DuckPGQState` drops with the CSR, so the result stays out of the bind data (`graph_coloring.cpp` uses both).
   `RenumberDensely` (`dense_numbering.hpp`) numbers communities 0, 1, ... in rowid order of their first vertex.

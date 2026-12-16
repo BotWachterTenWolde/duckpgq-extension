@@ -18,22 +18,13 @@ LabelPropagationFunction::LabelPropagationFunction()
 	});
 }
 
-//! The named parameter [name] as a BIGINT, or [default_value] when it is not given
-static Value BigintParameter(const TableFunctionBindInput &input, const string &name, int64_t default_value) {
-	auto entry = input.named_parameters.find(Identifier(name));
-	if (entry == input.named_parameters.end()) {
-		return Value::BIGINT(default_value);
-	}
-	return entry->second.DefaultCastAs(LogicalType::BIGINT);
-}
-
 unique_ptr<TableRef> LabelPropagationFunction::LabelPropagationBindReplace(ClientContext &context,
                                                                            TableFunctionBindInput &input) {
 	// Checked here as well as in the scalar bind: a NULL argument folds the scalar call to NULL before its bind
-	auto max_iterations = LabelPropagationFunctionData::CheckMaxIterations(
-	    BigintParameter(input, "max_iterations", LabelPropagationFunctionData::DEFAULT_MAX_ITERATIONS));
+	auto max_iterations = LabelPropagationFunctionData::CheckMaxIterations(GetNamedParameter(
+	    input, "max_iterations", Value::BIGINT(LabelPropagationFunctionData::DEFAULT_MAX_ITERATIONS)));
 	auto seed = LabelPropagationFunctionData::CheckSeed(
-	    BigintParameter(input, "seed", LabelPropagationFunctionData::DEFAULT_SEED));
+	    GetNamedParameter(input, "seed", Value::BIGINT(LabelPropagationFunctionData::DEFAULT_SEED)));
 
 	auto edge_pg_entry = ValidateVertexAndEdgeTable(context, input, "label_propagation");
 
