@@ -22,16 +22,15 @@ static void LocalClusteringCoefficientFunction(DataChunk &args, ExpressionState 
 	if (!(csr_entry->second->initialized_v && csr_entry->second->initialized_e)) {
 		throw ConstraintException("Need to initialize CSR before doing local clustering coefficient.");
 	}
-	int64_t *v = reinterpret_cast<int64_t *>(duckpgq_state->csr_list[info.csr_id]->v);
-	vector<int64_t> &e = duckpgq_state->csr_list[info.csr_id]->e;
-	size_t v_size = duckpgq_state->csr_list[info.csr_id]->vsize;
-	// Only the vertices have a coefficient, not the padding entries of v
-	auto vertex_count = static_cast<int64_t>(duckpgq_state->csr_list[info.csr_id]->VertexCount());
-	DuckPGQBitmap neighbors(v_size);
+	auto &csr = *csr_entry->second;
+	int64_t *v = reinterpret_cast<int64_t *>(csr.v);
+	vector<int64_t> &e = csr.e;
+	DuckPGQBitmap neighbors(csr.vsize);
 	InterruptChecker interrupt(state.GetContext());
 
 	UnaryExecutor::Execute<int64_t, float>(args.data[1], result, args.size(), [&](int64_t src_node) {
-		if (src_node < 0 || src_node >= vertex_count) {
+		// Only the vertices have a coefficient, not the padding entries of v
+		if (!csr.IsVertex(src_node)) {
 			return optional<float>();
 		}
 		int64_t number_of_edges = v[src_node + 1] - v[src_node];
