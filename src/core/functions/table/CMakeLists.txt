@@ -1,5 +1,6 @@
 set(EXTENSION_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/alter_property_graph.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/astar.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/create_property_graph.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/describe_property_graph.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/dijkstra.cpp
@@ -12,6 +13,7 @@ set(EXTENSION_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/match.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_element_labels.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_element_rewrite.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/match_path_functions.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/pagerank.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/pgq_scan.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/strongly_connected_component.cpp

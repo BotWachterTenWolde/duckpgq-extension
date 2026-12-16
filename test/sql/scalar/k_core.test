@@ -143,17 +143,17 @@ SELECT id, core_number FROM k_core('g_loops', 'v', 'loops') WHERE id < 3 ORDER B
 1	0
 2	0
 
-# An edge table without rows builds no CSR; like the other graph algorithms, k_core then raises an error.
+# An edge table without rows: every vertex has core number 0.
 statement ok
 CREATE TABLE no_edges(src BIGINT, dst BIGINT);
 
 statement ok
 CREATE PROPERTY GRAPH g_empty VERTEX TABLES (v) EDGE TABLES (no_edges SOURCE KEY (src) REFERENCES v (id) DESTINATION KEY (dst) REFERENCES v (id));
 
-statement error
-FROM k_core('g_empty', 'v', 'no_edges');
+query II
+SELECT count(*) = (SELECT count(*) FROM v), max(core_number) FROM k_core('g_empty', 'v', 'no_edges');
 ----
-Invalid Input Error: CSR not found. Is the graph populated?
+true	0
 
 # The working arrays of the decomposition are counted against memory_limit and released at the end of the query.
 # With two million vertices they need about 30 MiB on top of the CSR, which weakly_connected_component builds alike.

@@ -8,11 +8,7 @@
 namespace duckdb {
 
 unique_ptr<TableRef> KCoreFunction::KCoreBindReplace(ClientContext &context, TableFunctionBindInput &input) {
-	auto pg_name = StringValue::Get(input.inputs[0]);
-	auto node_label = StringUtil::Lower(StringValue::Get(input.inputs[1]));
-	auto edge_label = StringUtil::Lower(StringValue::Get(input.inputs[2]));
-
-	auto edge_pg_entry = ValidateVertexAndEdgeTable(context, pg_name, node_label, edge_label);
+	auto edge_pg_entry = ValidateVertexAndEdgeTable(context, input, "k_core");
 
 	auto csr_id = GetDuckPGQState(context)->NextCSRId();
 	auto select_node = CreateSelectNode(edge_pg_entry, "k_core", "core_number", csr_id);
