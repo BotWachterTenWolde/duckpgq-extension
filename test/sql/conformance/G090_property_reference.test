@@ -201,12 +201,36 @@ FROM GRAPH_TABLE (things MATCH (x:Thing)-[a:likes]->{2,2}(y:Thing) COLUMNS (x, y
 ----
 {'name': p, 'x': 1}	{'name': r, 'x': 3}
 
-# An undirected edge is the edge as it is traversed, with the same fields as its table.
+# An undirected edge is bound to its stored row in both directions, with the same fields as its table (issue #355):
+# from q, the edge (p, q) is matched in reverse and still reads (p, q).
 query II
 FROM GRAPH_TABLE (things MATCH (x:Thing)-[a:likes]-(y:Thing) WHERE x.name = 'q' COLUMNS (a, y.name)) ORDER BY name;
 ----
-{'a': q, 'b': p}	p
+{'a': p, 'b': q}	p
 {'a': q, 'b': r}	r
+
+# Its properties are those of the row, in COLUMNS and in WHERE, so a filter on a property keeps the reverse matches.
+query IIII
+FROM GRAPH_TABLE (things MATCH (x:Thing)-[e:likes]-(y:Thing) WHERE e.a = 'p' COLUMNS (x.name AS x, y.name AS y, e.a, e.b))
+ORDER BY x;
+----
+p	q	p	q
+q	p	p	q
+
+query III
+FROM GRAPH_TABLE (things MATCH (x:Thing)-[e:likes WHERE e.b = 'q']-(y:Thing) COLUMNS (x.name AS x, e.a, e.b)) ORDER BY x;
+----
+p	p	q
+q	p	q
+
+# The rowid of an undirected edge is that of its row, in both directions.
+query II
+FROM GRAPH_TABLE (things MATCH (x:Thing)-[e:likes]-(y:Thing) COLUMNS (x.name AS x, e.rowid)) ORDER BY x, rowid;
+----
+p	0
+q	0
+q	1
+r	1
 
 # Field names keep their case and quoting.
 statement ok

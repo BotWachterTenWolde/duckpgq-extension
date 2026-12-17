@@ -552,20 +552,33 @@ vector<idx_t> UndirectedEdgeSwapPairs(const PropertyGraphTable &edge_table, cons
 	return positional;
 }
 
-// The select list of one half of an undirected edge: every source and destination key column under its own name. In
-// the reversed half each one is fed by its partner column of the other key, as given by UndirectedEdgeSwapPairs.
+// The columns of the subquery of an undirected edge that hold its key as oriented in the match, one per column of
+// [edge_keys]. They have names of their own, so that the edge's own columns keep their stored values.
+vector<Identifier> UndirectedEdgeOrientedKeys(const vector<Identifier> &edge_keys, bool source) {
+	const string prefix = source ? "__pgq_source_" : "__pgq_destination_";
+	vector<Identifier> oriented_keys;
+	for (auto &edge_key : edge_keys) {
+		oriented_keys.emplace_back(prefix + edge_key.GetIdentifierName());
+	}
+	return oriented_keys;
+}
+
+// The select list of one half of an undirected edge: the oriented source and destination key columns. In the reversed
+// half each one is fed by its partner column of the other key, as given by UndirectedEdgeSwapPairs.
 string UndirectedEdgeKeyColumns(const PropertyGraphTable &edge_table, const string &edge_binding,
                                 const vector<idx_t> &pairs, bool reversed) {
+	const auto oriented_source = UndirectedEdgeOrientedKeys(edge_table.source_fk, true);
+	const auto oriented_destination = UndirectedEdgeOrientedKeys(edge_table.destination_fk, false);
 	vector<string> source_columns;
 	vector<string> destination_columns(pairs.size());
 	for (idx_t source_idx = 0; source_idx < pairs.size(); source_idx++) {
+		const auto destination_idx = pairs[source_idx];
 		const auto &source_fk = edge_table.source_fk[source_idx];
-		const auto &destination_fk = edge_table.destination_fk[pairs[source_idx]];
+		const auto &destination_fk = edge_table.destination_fk[destination_idx];
 		source_columns.push_back(DuckPGQSQL::Column(reversed ? destination_fk : source_fk, edge_binding) + " AS " +
-		                         DuckPGQSQL::Identifier(source_fk));
-		destination_columns[pairs[source_idx]] =
-		    DuckPGQSQL::Column(reversed ? source_fk : destination_fk, edge_binding) + " AS " +
-		    DuckPGQSQL::Identifier(destination_fk);
+		                         DuckPGQSQL::Identifier(oriented_source[source_idx]));
+		destination_columns[destination_idx] = DuckPGQSQL::Column(reversed ? source_fk : destination_fk, edge_binding) +
+		                                       " AS " + DuckPGQSQL::Identifier(oriented_destination[destination_idx]);
 	}
 	source_columns.insert(source_columns.end(), destination_columns.begin(), destination_columns.end());
 	return StringUtil::Join(source_columns, ", ");
@@ -876,22 +889,31 @@ void PGQMatchFunction::EdgeTypeAny(const shared_ptr<PropertyGraphTable> &edge_ta
                                    unique_ptr<TableRef> &from_clause) {
 	const auto key_pairs = PairEdgeKeyColumnsByName(*edge_table);
 	const auto swap_pairs = UndirectedEdgeSwapPairs(*edge_table, key_pairs);
+	// Each half carries the edge row as stored, with its rowid, after the oriented key columns.
+	const auto row_columns = ", *, " + DuckPGQSQL::Column(string("rowid"), edge_binding) + " AS rowid FROM ";
 	std::ostringstream query;
-	query << "SELECT " << UndirectedEdgeKeyColumns(*edge_table, edge_binding, swap_pairs, false) << ", * FROM "
+	query << "SELECT " << UndirectedEdgeKeyColumns(*edge_table, edge_binding, swap_pairs, false) << row_columns
 	      << DuckPGQSQL::TableRef(*edge_table, edge_binding) << " UNION ALL SELECT "
-	      << UndirectedEdgeKeyColumns(*edge_table, edge_binding, swap_pairs, true) << ", * FROM "
+	      << UndirectedEdgeKeyColumns(*edge_table, edge_binding, swap_pairs, true) << row_columns
 	      << DuckPGQSQL::TableRef(*edge_table, edge_binding)
 	      << CreateReverseSelfLoopFilter(*edge_table, edge_binding, key_pairs);
 	PGQAppendCrossJoin(from_clause, DuckPGQSQL::ParseSubqueryRef(query.str(), edge_binding));
-	// The subquery exposes the source key under the source column name and the destination key under the destination
-	// column name, each fed by both underlying columns.
-	vector<vector<Identifier>> backing_keys {edge_table->source_fk, edge_table->destination_fk};
-	// (a) src.key = edge.src
-	RecordVertexJoin(vertex_joins, prev_binding, edge_table->source_pk, edge_binding, edge_table->source_fk, edge_table,
-	                 edge_table->source_pg_table, backing_keys);
-	// (b) dst.key = edge.dst
-	RecordVertexJoin(vertex_joins, next_binding, edge_table->destination_pk, edge_binding, edge_table->destination_fk,
-	                 edge_table, edge_table->destination_pg_table, backing_keys);
+	// Each oriented key column is fed by its own key column in one half and by its partner of the other key in the
+	// other half; both tuples are aligned with the oriented columns, so constraints must hold for both.
+	vector<Identifier> source_partners;
+	vector<Identifier> destination_partners(swap_pairs.size());
+	for (idx_t source_idx = 0; source_idx < swap_pairs.size(); source_idx++) {
+		source_partners.push_back(edge_table->destination_fk[swap_pairs[source_idx]]);
+		destination_partners[swap_pairs[source_idx]] = edge_table->source_fk[source_idx];
+	}
+	// (a) src.key = edge.oriented_src
+	RecordVertexJoin(vertex_joins, prev_binding, edge_table->source_pk, edge_binding,
+	                 UndirectedEdgeOrientedKeys(edge_table->source_fk, true), edge_table, edge_table->source_pg_table,
+	                 {edge_table->source_fk, std::move(source_partners)});
+	// (b) dst.key = edge.oriented_dst
+	RecordVertexJoin(vertex_joins, next_binding, edge_table->destination_pk, edge_binding,
+	                 UndirectedEdgeOrientedKeys(edge_table->destination_fk, false), edge_table,
+	                 edge_table->destination_pg_table, {edge_table->destination_fk, std::move(destination_partners)});
 }
 
 void PGQMatchFunction::EdgeTypeLeft(const shared_ptr<PropertyGraphTable> &edge_table, const Identifier &next_table_name,
