@@ -23,7 +23,7 @@ static const vector<unique_ptr<PathReference>> &PGQCheapestPathElements(const Pa
 	return elements;
 }
 
-// The edge pattern of an edge subpath of one element, or null when [path_reference] is something else.
+// The edge pattern of [subpath] when it holds exactly one edge pattern, otherwise null.
 static optional_ptr<const PathElement> PGQSingleEdge(const SubPath &subpath) {
 	if (subpath.path_list.size() != 1 ||
 	    subpath.path_list[0]->path_reference_type != PGQPathReferenceType::PATH_ELEMENT) {
