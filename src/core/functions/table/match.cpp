@@ -519,6 +519,53 @@ string CreateReverseSelfLoopFilter(const PropertyGraphTable &edge_table, const s
 	return " WHERE NOT (" + StringUtil::Join(equality_conditions, " AND ") + ")";
 }
 
+// For each column of the source key, the position of the destination key column that references the same vertex key
+// column; the same position for all of them when the keys do not reference the same columns. Reversing an undirected
+// edge swaps each such pair.
+vector<idx_t> UndirectedEdgeKeyPairs(const PropertyGraphTable &edge_table) {
+	if (edge_table.source_fk.size() != edge_table.destination_fk.size()) {
+		throw NotImplementedException("Undirected edge pattern over edge table %s, whose source key has %llu "
+		                              "columns and destination key %llu: the keys cannot be swapped",
+		                              edge_table.table_name.GetIdentifierName(), edge_table.source_fk.size(),
+		                              edge_table.destination_fk.size());
+	}
+	const auto key_count = edge_table.source_fk.size();
+	vector<idx_t> positional;
+	vector<idx_t> pairs;
+	vector<bool> paired(key_count, false);
+	for (idx_t source_idx = 0; source_idx < key_count; source_idx++) {
+		positional.push_back(source_idx);
+		for (idx_t destination_idx = 0; destination_idx < key_count; destination_idx++) {
+			if (!paired[destination_idx] &&
+			    edge_table.source_pk[source_idx] == edge_table.destination_pk[destination_idx]) {
+				paired[destination_idx] = true;
+				pairs.push_back(destination_idx);
+				break;
+			}
+		}
+	}
+	return pairs.size() == key_count ? pairs : positional;
+}
+
+// The select list of one half of an undirected edge: every source and destination key column under its own name. In
+// the reversed half each one is fed by its partner column of the other key.
+string UndirectedEdgeKeyColumns(const PropertyGraphTable &edge_table, const string &edge_binding, bool reversed) {
+	const auto pairs = UndirectedEdgeKeyPairs(edge_table);
+	vector<string> source_columns;
+	vector<string> destination_columns(pairs.size());
+	for (idx_t source_idx = 0; source_idx < pairs.size(); source_idx++) {
+		const auto &source_fk = edge_table.source_fk[source_idx];
+		const auto &destination_fk = edge_table.destination_fk[pairs[source_idx]];
+		source_columns.push_back(DuckPGQSQL::Column(reversed ? destination_fk : source_fk, edge_binding) + " AS " +
+		                         DuckPGQSQL::Identifier(source_fk));
+		destination_columns[pairs[source_idx]] =
+		    DuckPGQSQL::Column(reversed ? source_fk : destination_fk, edge_binding) + " AS " +
+		    DuckPGQSQL::Identifier(destination_fk);
+	}
+	source_columns.insert(source_columns.end(), destination_columns.begin(), destination_columns.end());
+	return StringUtil::Join(source_columns, ", ");
+}
+
 } // namespace
 
 // Edge variables that are not bound to an edge row: a {0,0} edge joins no edge table, and path-finding ({n,m} with
@@ -823,15 +870,9 @@ void PGQMatchFunction::EdgeTypeAny(const shared_ptr<PropertyGraphTable> &edge_ta
                                    const string &prev_binding, const string &next_binding, VertexJoinMap &vertex_joins,
                                    unique_ptr<TableRef> &from_clause) {
 	std::ostringstream query;
-	query << "SELECT " << DuckPGQSQL::Column(edge_table->source_fk[0], edge_binding) << " AS "
-	      << DuckPGQSQL::Identifier(edge_table->source_fk[0]) << ", "
-	      << DuckPGQSQL::Column(edge_table->destination_fk[0], edge_binding) << " AS "
-	      << DuckPGQSQL::Identifier(edge_table->destination_fk[0]) << ", * FROM "
+	query << "SELECT " << UndirectedEdgeKeyColumns(*edge_table, edge_binding, false) << ", * FROM "
 	      << DuckPGQSQL::TableRef(*edge_table, edge_binding) << " UNION ALL SELECT "
-	      << DuckPGQSQL::Column(edge_table->destination_fk[0], edge_binding) << " AS "
-	      << DuckPGQSQL::Identifier(edge_table->source_fk[0]) << ", "
-	      << DuckPGQSQL::Column(edge_table->source_fk[0], edge_binding) << " AS "
-	      << DuckPGQSQL::Identifier(edge_table->destination_fk[0]) << ", * FROM "
+	      << UndirectedEdgeKeyColumns(*edge_table, edge_binding, true) << ", * FROM "
 	      << DuckPGQSQL::TableRef(*edge_table, edge_binding) << CreateReverseSelfLoopFilter(*edge_table, edge_binding);
 	PGQAppendCrossJoin(from_clause, DuckPGQSQL::ParseSubqueryRef(query.str(), edge_binding));
 	// The subquery exposes the source key under the source column name and the destination key under the destination
