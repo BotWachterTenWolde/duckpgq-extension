@@ -1535,32 +1535,7 @@ bool PGQBranchConnects(MatchExpression &branch, const CreatePropertyGraphInfo &p
 			    next_vertex.match_type != PGQMatchType::MATCH_VERTEX) {
 				continue;
 			}
-			auto prev_entry = pg_table.label_map.find(prev_vertex.label);
-			auto next_entry = pg_table.label_map.find(next_vertex.label);
-			if (prev_entry == pg_table.label_map.end() || next_entry == pg_table.label_map.end()) {
-				// An unknown label is reported by the translation.
-				continue;
-			}
-			auto edge_label =
-			    edge.label.empty() && PGQVariableIsLabel(edge, pg_table) ? edge.variable_binding : edge.label;
-			vector<shared_ptr<PropertyGraphTable>> edge_tables;
-			if (edge_label.empty()) {
-				edge_tables = pg_table.edge_tables;
-			} else {
-				auto edge_entry = pg_table.label_map.find(edge_label);
-				if (edge_entry == pg_table.label_map.end()) {
-					continue;
-				}
-				edge_tables.push_back(edge_entry->second);
-			}
-			bool connects = false;
-			for (auto &edge_table : edge_tables) {
-				connects = PGQEdgeTableConnects(*edge_table, edge.match_type, prev_entry->second, next_entry->second);
-				if (connects) {
-					break;
-				}
-			}
-			if (!connects) {
+			if (!PGQEdgeConnects(edge, prev_vertex, next_vertex, pg_table)) {
 				return false;
 			}
 		}
