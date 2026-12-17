@@ -58,3 +58,55 @@ query I
 SELECT count(*) FROM GRAPH_TABLE (pg MATCH (a:Person)-[k:Knows]->(b:Person) COLUMNS (a.id)) tmp;
 ----
 8
+
+# Dropping a graph would delete its rows from the internal table, so it is rejected like DROP TABLE.
+statement error
+DROP PROPERTY GRAPH pg;
+----
+Invalid Input Error: Cannot execute statement of type "DROP" on database "duckpgq_read_only" which is attached in read-only mode!
+
+statement error
+DROP PROPERTY GRAPH IF EXISTS pg;
+----
+read-only mode
+
+# Replacing a graph would rewrite its rows, so it is rejected too.
+statement error
+CREATE OR REPLACE PROPERTY GRAPH pg VERTEX TABLES (Student LABEL Person);
+----
+read-only mode
+
+# The graph is unchanged in the session.
+query I
+SELECT count(*) FROM GRAPH_TABLE (pg MATCH (a:Person)-[k:Knows]->(b:Person) COLUMNS (a.id)) tmp;
+----
+8
+
+# Like DROP TABLE IF EXISTS, a drop of nothing changes nothing and succeeds.
+statement ok
+DROP TABLE IF EXISTS no_such_table;
+
+statement ok
+DROP PROPERTY GRAPH IF EXISTS no_such_graph;
+
+# Without IF EXISTS, the missing object is reported, like DROP TABLE does.
+statement error
+DROP TABLE no_such_table;
+----
+does not exist
+
+statement error
+DROP PROPERTY GRAPH no_such_graph;
+----
+Property graph no_such_graph does not exist
+
+# The graph is still there after reopening.
+load {TEST_DIR}/duckpgq_read_only.db readonly
+
+statement ok
+SET active_grammar_extensions = ['duckpgq'];
+
+query I
+SELECT count(*) FROM GRAPH_TABLE (pg MATCH (a:Person)-[k:Knows]->(b:Person) COLUMNS (a.id)) tmp;
+----
+8
