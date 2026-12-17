@@ -41,47 +41,6 @@ static void ScanCSREFunction(ClientContext &context, TableFunctionInput &data_p,
 	}
 }
 
-static void ScanCSRPtrFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &gstate = data_p.global_state->Cast<CSRScanState>();
-	if (gstate.finished) {
-		output.SetChildCardinality(0);
-		return;
-	}
-
-	gstate.finished = true;
-
-	auto duckpgq_state = GetDuckPGQState(context);
-	auto csr_id = data_p.bind_data->Cast<CSRScanPtrData>().csr_id;
-	CSR *csr = duckpgq_state->GetCSR(csr_id);
-	output.SetChildCardinality(5);
-	output.data[0].SetVectorType(VectorType::FLAT_VECTOR);
-	auto result_data = FlatVector::GetDataMutable<uint64_t>(output.data[0]);
-	// now set the result vector
-	// the first element is the address of the vertex array
-	result_data[0] = reinterpret_cast<uint64_t>(csr->v);
-	// the second element is the address of the edge array
-	result_data[1] = reinterpret_cast<uint64_t>(&csr->e);
-	// the third element is the address of the weight array (0 when unweighted), the fifth the kind of weights:
-	// 0 for integers, 1 for doubles and 2 for unweighted
-	switch (csr->WeightType()) {
-	case CSRWeightType::INT64:
-		result_data[2] = reinterpret_cast<uint64_t>(&csr->w);
-		result_data[4] = static_cast<uint64_t>(0);
-		break;
-	case CSRWeightType::DOUBLE:
-		result_data[2] = reinterpret_cast<uint64_t>(&csr->w_double);
-		result_data[4] = static_cast<uint64_t>(1);
-		break;
-	case CSRWeightType::UNWEIGHTED:
-		result_data[2] = static_cast<uint64_t>(0);
-		result_data[4] = static_cast<uint64_t>(2);
-		break;
-	}
-	// we also need the number of elements in the vertex array, since its C-array
-	// not a vector.
-	result_data[3] = static_cast<uint64_t>(csr->vsize);
-}
-
 static void ScanCSRVFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto state = &data_p.global_state->Cast<CSRScanState>();
 
@@ -284,9 +243,6 @@ void CoreTableFunctions::RegisterScanTableFunctions(ExtensionLoader &loader) {
 
 	loader.RegisterFunction(TableFunction("get_pg_vcolnames", {LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                                      ScanPGVColFunction, PGScanVColData::ScanPGVColBind, CSRScanState::Init));
-
-	loader.RegisterFunction(TableFunction("get_csr_ptr", {LogicalType::INTEGER}, ScanCSRPtrFunction,
-	                                      CSRScanPtrData::ScanCSRPtrBind, CSRScanState::Init));
 
 	loader.RegisterFunction(TableFunction("get_pg_etablenames", {LogicalType::VARCHAR}, ScanPGETableFunction,
 	                                      PGScanETableData::ScanPGETableBind, CSRScanState::Init));
