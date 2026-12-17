@@ -8,6 +8,7 @@
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
 #include <duckpgq/core/utils/interrupt_checker.hpp>
 #include <duckpgq/core/utils/memory_reservation.hpp>
+#include <duckpgq/core/utils/weighted_search.hpp>
 
 namespace duckdb {
 
@@ -169,17 +170,30 @@ void TemplatedBellmanFord(CSR *csr, DataChunk &args, int64_t input_size, Vector 
 	}
 }
 
+static constexpr const char *CHEAPEST_PATH_LENGTH = "cheapest_path_length";
+
+template <typename T>
+static void CheapestPathLength(CSR &csr, const CheapestPathLengthFunctionData &info, DataChunk &args,
+                               int64_t input_size, Vector &result, const vector<T> &weights, ClientContext &context) {
+	if (info.non_negative_weights) {
+		// With a negative cycle no walk is cheapest, and the search would not end.
+		CheckNonNegativeWeights(context, weights, CHEAPEST_PATH_LENGTH);
+	}
+	TemplatedBellmanFord<T>(&csr, args, input_size, result, weights, context);
+}
+
 static void CheapestPathLengthFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &info = func_expr.BindInfo()->Cast<CheapestPathLengthFunctionData>();
+	auto &context = state.GetContext();
 	int64_t input_size = args.data[1].GetValue(0).GetValue<int64_t>();
-	auto duckpgq_state = GetDuckPGQState(info.context);
+	auto duckpgq_state = GetDuckPGQState(context);
 
-	CSR *csr = duckpgq_state->GetCSR(info.csr_id);
-	if (csr->w.empty()) {
-		TemplatedBellmanFord<double>(csr, args, input_size, result, csr->w_double, state.GetContext());
+	auto &csr = duckpgq_state->GetCompleteCSR(info.csr_id, CHEAPEST_PATH_LENGTH);
+	if (info.integer_weights) {
+		CheapestPathLength<int64_t>(csr, info, args, input_size, result, csr.w, context);
 	} else {
-		TemplatedBellmanFord<int64_t>(csr, args, input_size, result, csr->w, state.GetContext());
+		CheapestPathLength<double>(csr, info, args, input_size, result, csr.w_double, context);
 	}
 	duckpgq_state->csr_to_delete.insert(info.csr_id);
 }
@@ -187,9 +201,19 @@ static void CheapestPathLengthFunction(DataChunk &args, ExpressionState &state, 
 // Register functions
 //------------------------------------------------------------------------------
 void CoreScalarFunctions::RegisterCheapestPathLengthScalarFunction(ExtensionLoader &loader) {
-	loader.RegisterFunction(ScalarFunction(
-	    "cheapest_path_length", {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT},
-	    LogicalType::ANY, CheapestPathLengthFunction, CheapestPathLengthFunctionData::CheapestPathLengthBind));
+	ScalarFunction untyped({LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT},
+	                       LogicalType::ANY, CheapestPathLengthFunction,
+	                       CheapestPathLengthFunctionData::CheapestPathLengthBind);
+	ScalarFunction typed(
+	    {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BOOLEAN},
+	    LogicalType::ANY, CheapestPathLengthFunction, CheapestPathLengthFunctionData::CheapestPathLengthTypedBind);
+	ScalarFunctionSet set(CHEAPEST_PATH_LENGTH);
+	// The search throws for a negative weight, an interrupt or a memory limit.
+	for (auto function : {untyped, typed}) {
+		function.SetFallible();
+		set.AddFunction(function);
+	}
+	loader.RegisterFunction(set);
 }
 
 } // namespace duckdb
