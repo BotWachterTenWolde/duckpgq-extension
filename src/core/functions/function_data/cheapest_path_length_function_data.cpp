@@ -15,7 +15,7 @@ unique_ptr<FunctionData> CheapestPathLengthFunctionData::CheapestPathLengthBind(
 	if (!(csr->initialized_v && csr->initialized_e && csr->initialized_w)) {
 		throw ConstraintException("Need to initialize CSR before doing cheapest path");
 	}
-	auto integer_weights = !csr->w.empty();
+	auto integer_weights = csr->WeightType() == CSRWeightType::INT64;
 	input.GetBoundFunction().SetReturnType(CheapestPathLengthType(integer_weights));
 	return make_uniq<CheapestPathLengthFunctionData>(csr_id, integer_weights, false);
 }
