@@ -57,6 +57,16 @@ bool PGQEdgeTableConnects(const PropertyGraphTable &edge_table, PGQMatchType dir
 	return PGQEdgeTableEndsAt(edge_table, direction, true, next_table, prev_table);
 }
 
+bool PGQVerticesShareTable(const PathElement &prev_vertex, const PathElement &next_vertex,
+                           const CreatePropertyGraphInfo &pg_table) {
+	auto prev_entry = pg_table.label_map.find(prev_vertex.label);
+	auto next_entry = pg_table.label_map.find(next_vertex.label);
+	if (prev_entry == pg_table.label_map.end() || next_entry == pg_table.label_map.end()) {
+		return true;
+	}
+	return prev_entry->second == next_entry->second;
+}
+
 bool PGQEdgeConnects(const PathElement &edge, const PathElement &prev_vertex, const PathElement &next_vertex,
                      const CreatePropertyGraphInfo &pg_table) {
 	auto prev_entry = pg_table.label_map.find(prev_vertex.label);

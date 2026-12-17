@@ -1522,8 +1522,10 @@ void PGQCheckDisjunctionPositions(vector<unique_ptr<PathReference>> &path_list) 
 }
 
 // Whether every edge of the branch can connect the tables its endpoint vertices are bound to. A combination of element
-// tables that no edge table connects matches no rows.
+// tables that no edge table connects matches no rows. An edge that may be taken zero times also connects two vertices
+// of one table.
 bool PGQBranchConnects(MatchExpression &branch, const CreatePropertyGraphInfo &pg_table) {
+	auto zero_length_edges = PGQZeroLengthEdgePatterns(branch);
 	for (auto &path_pattern : branch.path_patterns) {
 		vector<PathElement *> elements;
 		PGQFlattenPathElements(path_pattern->path_elements, elements);
@@ -1535,7 +1537,10 @@ bool PGQBranchConnects(MatchExpression &branch, const CreatePropertyGraphInfo &p
 			    next_vertex.match_type != PGQMatchType::MATCH_VERTEX) {
 				continue;
 			}
-			if (!PGQEdgeConnects(edge, prev_vertex, next_vertex, pg_table)) {
+			if (PGQEdgeConnects(edge, prev_vertex, next_vertex, pg_table)) {
+				continue;
+			}
+			if (!zero_length_edges.count(edge) || !PGQVerticesShareTable(prev_vertex, next_vertex, pg_table)) {
 				return false;
 			}
 		}
@@ -1771,7 +1776,7 @@ unique_ptr<TableRef> PGQMatchFunction::MatchBindReplace(ClientContext &context, 
 	if (branches.empty()) {
 		branches.push_back(std::move(match_expression));
 	}
-	branches = PGQExpandZeroOrOneEdges(std::move(branches));
+	branches = PGQExpandZeroOrOneEdges(std::move(branches), *pg_table);
 	unique_ptr<QueryNode> node;
 	if (branches.size() == 1) {
 		node = TranslateMatch(context, *duckpgq_state, *branches[0], *pg_table, PGQMatchNumberSQL(0, 1));
