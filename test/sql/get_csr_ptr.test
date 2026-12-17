@@ -63,6 +63,49 @@ SELECT  CREATE_CSR_EDGE(
 statement ok
 SELECT * FROM get_csr_ptr(0);
 
+statement ok
+CREATE TABLE weighted_know(src BIGINT, dst BIGINT, w BIGINT, wd DOUBLE);
+
+statement ok
+INSERT INTO weighted_know VALUES (0, 1, 5, 2.5), (1, 2, 3, 1.5);
+
+# CSR 1 has BIGINT weights
+statement ok
+SELECT CREATE_CSR_EDGE(1, (SELECT count(a.id) FROM Student a),
+    CAST((SELECT sum(CREATE_CSR_VERTEX(1, (SELECT count(a.id) FROM Student a), sub.dense_id, sub.cnt))
+          FROM (SELECT a.rowid AS dense_id, count(k.src) AS cnt FROM Student a LEFT JOIN weighted_know k ON k.src = a.id GROUP BY a.rowid) sub) AS BIGINT),
+    (SELECT count() FROM weighted_know k JOIN Student a ON a.id = k.src JOIN Student c ON c.id = k.dst),
+    a.rowid, c.rowid, k.rowid, k.w) AS temp
+FROM weighted_know k JOIN Student a ON a.id = k.src JOIN Student c ON c.id = k.dst;
+
+# CSR 2 has DOUBLE weights
+statement ok
+SELECT CREATE_CSR_EDGE(2, (SELECT count(a.id) FROM Student a),
+    CAST((SELECT sum(CREATE_CSR_VERTEX(2, (SELECT count(a.id) FROM Student a), sub.dense_id, sub.cnt))
+          FROM (SELECT a.rowid AS dense_id, count(k.src) AS cnt FROM Student a LEFT JOIN weighted_know k ON k.src = a.id GROUP BY a.rowid) sub) AS BIGINT),
+    (SELECT count() FROM weighted_know k JOIN Student a ON a.id = k.src JOIN Student c ON c.id = k.dst),
+    a.rowid, c.rowid, k.rowid, k.wd) AS temp
+FROM weighted_know k JOIN Student a ON a.id = k.src JOIN Student c ON c.id = k.dst;
+
+# The fifth value is 0 for BIGINT weights, 1 for DOUBLE weights and 2 for an unweighted CSR; the third is the
+# address of the weight array, 0 when there is none
+query III
+SELECT csr_id, ptrs[5] AS weight_type, ptrs[3] <> 0 AS has_weights
+FROM (SELECT 0 AS csr_id, (SELECT list(ptr) FROM get_csr_ptr(0)) AS ptrs
+      UNION ALL SELECT 1, (SELECT list(ptr) FROM get_csr_ptr(1))
+      UNION ALL SELECT 2, (SELECT list(ptr) FROM get_csr_ptr(2)))
+ORDER BY csr_id;
+----
+0	2	false
+1	0	true
+2	1	true
+
+# csr_get_w_type numbers the same kinds 0 (unweighted), 1 (BIGINT) and 2 (DOUBLE)
+query III
+SELECT csr_get_w_type(0), csr_get_w_type(1), csr_get_w_type(2);
+----
+0	1	2
+
 statement error
 SELECT * FROM get_csr_ptr(10);
 ----

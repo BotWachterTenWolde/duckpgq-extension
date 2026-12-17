@@ -61,20 +61,21 @@ static void ScanCSRPtrFunction(ClientContext &context, TableFunctionInput &data_
 	result_data[0] = reinterpret_cast<uint64_t>(csr->v);
 	// the second element is the address of the edge array
 	result_data[1] = reinterpret_cast<uint64_t>(&csr->e);
-	// here we check the type of the weight array
-	// and set the third and fifth element
-	// the third element is the address of the weight array
-	// the fifth element is the type of the weight array
-	// 0 if the weights are integres, 1 if they are doubles, and 2 for unweighted
-	if (csr->w.empty()) {
+	// the third element is the address of the weight array (0 when unweighted), the fifth the kind of weights:
+	// 0 for integers, 1 for doubles and 2 for unweighted
+	switch (csr->WeightType()) {
+	case CSRWeightType::INT64:
 		result_data[2] = reinterpret_cast<uint64_t>(&csr->w);
 		result_data[4] = static_cast<uint64_t>(0);
-	} else if (csr->w_double.empty()) {
+		break;
+	case CSRWeightType::DOUBLE:
 		result_data[2] = reinterpret_cast<uint64_t>(&csr->w_double);
 		result_data[4] = static_cast<uint64_t>(1);
-	} else {
+		break;
+	case CSRWeightType::UNWEIGHTED:
 		result_data[2] = static_cast<uint64_t>(0);
 		result_data[4] = static_cast<uint64_t>(2);
+		break;
 	}
 	// we also need the number of elements in the vertex array, since its C-array
 	// not a vector.
