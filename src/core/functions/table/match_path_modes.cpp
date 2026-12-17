@@ -1,4 +1,5 @@
 #include "duckpgq/core/functions/table/match_path_modes.hpp"
+#include "duckpgq/core/functions/table/match_cheapest_path.hpp"
 #include "duckpgq/core/functions/table/match_element_labels.hpp"
 
 #include "duckpgq/core/utils/compressed_sparse_row.hpp"
@@ -43,6 +44,18 @@ void CheckPathModeSupport(const PathReference &path_reference, bool shortest, PG
 	}
 	for (auto &child : subpath.path_list) {
 		CheckPathModeSupport(*child, shortest, mode);
+	}
+}
+
+//! The cheapest-path search finds the cheapest walk and cannot exclude repeated elements.
+void CheckNoPathModeUnderCheapest(const PathPattern &path_pattern) {
+	if (path_pattern.path_elements.size() != 1 ||
+	    path_pattern.path_elements[0]->path_reference_type != PGQPathReferenceType::SUBPATH) {
+		return;
+	}
+	auto mode = path_pattern.path_elements[0]->Cast<SubPath>().path_mode;
+	if (RestrictsRepetition(mode)) {
+		throw NotImplementedException("The path mode %s is not supported under ANY CHEAPEST yet.", PathModeName(mode));
 	}
 }
 
@@ -312,8 +325,12 @@ void PGQCheckPathModeSupport(const PathPattern &path_pattern) {
 	if (path_pattern.topk) {
 		throw NotImplementedException("TopK has not been implemented yet.");
 	}
+	if (path_pattern.cheapest) {
+		PGQCheckCheapestPathPattern(path_pattern);
+		CheckNoPathModeUnderCheapest(path_pattern);
+	}
 	for (auto &path_reference : path_pattern.path_elements) {
-		CheckPathModeSupport(*path_reference, path_pattern.shortest, PGQPathMode::NONE);
+		CheckPathModeSupport(*path_reference, path_pattern.shortest || path_pattern.cheapest, PGQPathMode::NONE);
 	}
 }
 
