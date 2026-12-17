@@ -104,13 +104,13 @@ void AddFixedPathConditions(PathModeContext &context, const vector<ModeElement> 
 				if (!SameTable(context.pg_table, left, right)) {
 					continue;
 				}
-				// An undirected edge is matched through a subquery without the rowid of the edge.
+				// A directed or undirected edge binds the rowid of its stored row; <-[k]-> joins two copies of the
+				// table.
 				for (auto *edge : {&left, &right}) {
-					if (edge->match_type != PGQMatchType::MATCH_EDGE_LEFT &&
-					    edge->match_type != PGQMatchType::MATCH_EDGE_RIGHT) {
+					if (edge->match_type == PGQMatchType::MATCH_EDGE_LEFT_RIGHT) {
 						throw NotImplementedException(
 						    "The path mode TRAIL is not supported yet on the edge pattern %s, "
-						    "which is not directed, next to another edge pattern of its "
+						    "which points both ways, next to another edge pattern of its "
 						    "edge table.",
 						    edge->ToString());
 					}

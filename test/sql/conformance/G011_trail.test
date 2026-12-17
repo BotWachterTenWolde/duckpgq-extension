@@ -173,6 +173,22 @@ FROM GRAPH_TABLE (h MATCH (a:Node WHERE a.id = 1)-[x:Link]->(b:Node)-[y:Link]->(
 2	3
 2	3
 
+# Undirected, x and y are told apart by the rowid of the stored edge, whichever way each is walked: from 2 over a
+# parallel edge to 1, the way on takes the self-loop or the other parallel edge, and 2 -> 3 has no edge on.
+query II rowsort
+FROM GRAPH_TABLE (h MATCH TRAIL (a:Node WHERE a.id = 2)-[x:Link]-(b:Node)-[y:Link]-(c:Node)
+  COLUMNS (b.id AS b, c.id AS c));
+----
+1	1
+1	1
+1	2
+1	2
+
+query I
+SELECT count(*) FROM GRAPH_TABLE (h MATCH (a:Node WHERE a.id = 2)-[x:Link]-(b:Node)-[y:Link]-(c:Node) COLUMNS (b.id));
+----
+7
+
 # ANY SHORTEST TRAIL is the shortest among the trails. Between different vertices that is the shortest walk.
 query II rowsort
 FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST TRAIL (a:Person WHERE a.id = 1)-[k:Knows]->+(b:Person)
@@ -228,7 +244,7 @@ FROM GRAPH_TABLE (g MATCH TRAIL (a:Person)-[k:Knows]->+(b:Person)-[e:Knows]->(c:
 Not implemented Error: The path mode TRAIL is not supported yet on a path pattern with a quantified edge and further edges.
 
 statement error
-FROM GRAPH_TABLE (h MATCH TRAIL (a:Node)-[x:Link]-(b:Node)-[y:Link]-(c:Node) COLUMNS (c.id));
+FROM GRAPH_TABLE (h MATCH TRAIL (a:Node)<-[x:Link]->(b:Node)-[y:Link]-(c:Node) COLUMNS (c.id));
 ----
 Not implemented Error: The path mode TRAIL is not supported yet on the edge pattern
 
