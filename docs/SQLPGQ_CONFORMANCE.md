@@ -25,7 +25,8 @@ feature IDs they exercise. Each test file states the clause it is derived from.
 | Item | Status |
 |---|---|
 | `vertices(p)`, `edges(p)`, `element_id(p)` on a path variable | DuckPGQ extensions returning lists of `rowid`s. Part 16 only has `PATH_LENGTH`. Like it, they may stand in any expression of `COLUMNS` and are rejected in the graph pattern `WHERE` and in element-local `WHERE` (`NotImplementedException`). |
-| `OPTIONAL MATCH`, `CHEAPEST` | Not in Part 16. Not implemented. |
+| `OPTIONAL MATCH` | Not in Part 16. Not implemented. |
+| `ANY CHEAPEST` with `COST` | Not in Part 16. `p = ANY CHEAPEST (a)-[e COST <expr>]->*(b)` keeps, per pair of endpoints, a walk whose edges have the lowest total cost, and `path_cost(p)` in `COLUMNS` is that total: `BIGINT` for an integer `COST`, `DOUBLE` for another number. The `COST` references only properties of its edge; an edge whose cost is NULL is not traversed, and a negative cost is an `InvalidInputException`. Only a single directed edge quantified with `*` (or `{0,}`) between two vertex patterns, over an edge table whose endpoints are one vertex table; anything else, and `path_length`, `vertices`, `edges` and `element_id` of the path, raise `NotImplementedException` (`test/sql/conformance/any_cheapest.test`). |
 
 ## Feature inventory
 
@@ -81,6 +82,7 @@ grammar, rejected by the binder with a clear error), **no**.
 
 Most recent first. Each entry names the commit's scope and the feature IDs it touched.
 
+- `ANY CHEAPEST` with a `COST` on the quantified edge and `path_cost(p)`, a DuckPGQ extension that is not in Part 16 (issue #14): the cheapest walk between each pair of endpoints by the total cost of its edges, searched by `cheapest_path_length` over a weighted CSR. Adds `any_cheapest.test`.
 - An edge pattern `<-[k]->` next to an element variable named `k0` returned no rows: the second copy of the edge table that `<-[k]->` joins was named `k0` as well, so both edges were read from one row. The copy now has a generated name, `__pgq_reverse_k_0`, like anonymous elements (10.6, G043; issue #357). Adds `G043_complete_edge_patterns.test`.
 - `path_length(p)` inside an expression of `COLUMNS`, `path_length(p) * 2`, was a catalog error (no function `path_length`), and so were `vertices(p)` and `edges(p)`; they are now translated wherever they stand in `COLUMNS`, and `element_id(p)` no longer has to be a whole column. In the graph pattern `WHERE` or an element-local `WHERE`, `path_length(p)` is a binder error (6.10 SR 1, G802) and the three extensions are not implemented (issue #483). Adds `G802_path_length.test`.
 - `SHORTEST k` with a `k` above 2^31 - 1 was an internal error; it is now a parser error that names the limit, like `SHORTEST 0` (10.6, G019; issue #455). Adds `G019_shortest_k.test`.
