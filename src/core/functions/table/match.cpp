@@ -1791,14 +1791,15 @@ unique_ptr<TableRef> PGQMatchFunction::MatchBindReplace(ClientContext &context, 
 		PGQCheckPathModeSupport(*path_pattern);
 	}
 	auto branches = PGQExpandLabelDisjunctions(*ref, *pg_table);
-	unique_ptr<QueryNode> node;
 	if (branches.empty()) {
-		node = TranslateMatch(context, *duckpgq_state, *ref, *pg_table, PGQMatchNumberSQL(0, 1));
-	} else if (branches.size() == 1) {
+		branches.push_back(std::move(match_expression));
+	}
+	unique_ptr<QueryNode> node;
+	if (branches.size() == 1) {
 		node = TranslateMatch(context, *duckpgq_state, *branches[0], *pg_table, PGQMatchNumberSQL(0, 1));
 	} else {
-		// One translation per combination of element tables, matched rows are the union of their rows. BY NAME
-		// aligns the columns of element variables whose tables have different properties, filling in NULL.
+		// One translation per branch, matched rows are the union of their rows. BY NAME aligns the columns of element
+		// variables whose tables have different properties, filling in NULL.
 		auto union_node = make_uniq<SetOperationNode>();
 		union_node->setop_type = SetOperationType::UNION_BY_NAME;
 		union_node->setop_all = true;
