@@ -2,6 +2,7 @@
 #include "duckpgq/core/functions/table/match.hpp"
 #include "duckpgq/core/functions/table/match_element_labels.hpp"
 #include "duckpgq/core/functions/table/match_element_rewrite.hpp"
+#include "duckpgq/core/functions/table/match_zero_length.hpp"
 #include "duckpgq/core/parser/duckpgq_grammar.hpp"
 
 #include "duckpgq/core/utils/duckpgq_sql.hpp"
@@ -1314,7 +1315,8 @@ void PGQMatchFunction::ProcessPathList(vector<unique_ptr<PathReference>> &path_l
 			auto edge_table = FindGraphTable(edge_element->label, pg_table);
 
 			if (edge_subpath->upper == 0) {
-				// {0,0} traverses no edge, so the next vertex is the previous vertex itself.
+				// {0,0} traverses no edge, so the next vertex is the previous vertex itself. The edge variable is bound
+				// to nulls by PGQBindZeroLengthEdges.
 				vertex_joins.MarkRequired(previous_vertex_element->variable_binding);
 				vertex_joins.MarkRequired(next_vertex_element->variable_binding);
 				if (previous_vertex_table == next_vertex_table) {
@@ -1333,6 +1335,7 @@ void PGQMatchFunction::ProcessPathList(vector<unique_ptr<PathReference>> &path_l
 				               previous_vertex_table, next_vertex_table, edge_table, pg_table, edge_subpath,
 				               edge_element->match_type, vertex_joins, csrs);
 			} else {
+				// {1,1}, or the branch of a {0,1} edge that takes the edge, see PGQExpandZeroOrOneEdges.
 				AddEdgeJoins(edge_table, previous_vertex_table, next_vertex_table, edge_element->match_type,
 				             edge_element->variable_binding, previous_vertex_element->variable_binding,
 				             next_vertex_element->variable_binding, vertex_joins, alias_map, extra_alias_counter,
@@ -1473,9 +1476,6 @@ struct PGQDisjunctionVariable {
 	vector<string> label_disjunction;
 	vector<PGQLabelGroup> groups;
 };
-
-// The most combinations of element tables a MATCH with label disjunctions is translated into.
-constexpr idx_t PGQ_MAX_LABEL_COMBINATIONS = 1024;
 
 void PGQSetLabels(PathElement &element, const PGQLabelGroup &group) {
 	element.label = group.labels[0];
@@ -1703,9 +1703,9 @@ static vector<unique_ptr<MatchExpression>> PGQExpandLabelDisjunctions(MatchExpre
 	idx_t combination_count = 1;
 	for (auto &variable : variable_order) {
 		combination_count *= variables[variable].groups.size();
-		if (combination_count > PGQ_MAX_LABEL_COMBINATIONS) {
+		if (combination_count > PGQ_MAX_MATCH_BRANCHES) {
 			throw NotImplementedException("The label disjunctions of the pattern combine more than %llu element tables",
-			                              PGQ_MAX_LABEL_COMBINATIONS);
+			                              PGQ_MAX_MATCH_BRANCHES);
 		}
 	}
 	if (combination_count == 1) {
@@ -1790,10 +1790,13 @@ unique_ptr<TableRef> PGQMatchFunction::MatchBindReplace(ClientContext &context, 
 		PGQCheckDisjunctionPositions(path_pattern->path_elements);
 		PGQCheckPathModeSupport(*path_pattern);
 	}
+	// The expansions below may replace the expression ref points to.
+	const Identifier alias(ref->alias);
 	auto branches = PGQExpandLabelDisjunctions(*ref, *pg_table);
 	if (branches.empty()) {
 		branches.push_back(std::move(match_expression));
 	}
+	branches = PGQExpandZeroOrOneEdges(std::move(branches));
 	unique_ptr<QueryNode> node;
 	if (branches.size() == 1) {
 		node = TranslateMatch(context, *duckpgq_state, *branches[0], *pg_table, PGQMatchNumberSQL(0, 1));
@@ -1814,7 +1817,7 @@ unique_ptr<TableRef> PGQMatchFunction::MatchBindReplace(ClientContext &context, 
 
 	auto subquery = make_uniq<SelectStatement>();
 	subquery->node = std::move(node);
-	auto result = make_uniq<SubqueryRef>(std::move(subquery), Identifier(ref->alias));
+	auto result = make_uniq<SubqueryRef>(std::move(subquery), alias);
 	return std::move(result);
 }
 
@@ -1980,6 +1983,7 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 		    DuckPGQSQL::ParseFromTableRef(DuckPGQSQL::TableRef(*table_alias_entry.second, table_alias_entry.first));
 		PGQAppendCrossJoin(final_select_node->from_table, std::move(table_ref));
 	}
+	PGQBindZeroLengthEdges(ref->path_patterns, alias_map, *pg_table, final_select_node->from_table);
 	for (auto &segment : optional_matches.segments) {
 		PGQAppendOptionalSegment(segment, final_select_node->from_table);
 	}
