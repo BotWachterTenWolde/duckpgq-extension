@@ -12,6 +12,8 @@
 
 namespace duckdb {
 
+static constexpr const char *CHEAPEST_PATH_LENGTH = "cheapest_path_length";
+
 struct CheapestPathLengthFunctionData final : FunctionData {
 	int32_t csr_id;
 	//! Whether the CSR holds integer weights (BIGINT lengths) rather than floating-point ones (DOUBLE)
@@ -22,6 +24,14 @@ struct CheapestPathLengthFunctionData final : FunctionData {
 
 	CheapestPathLengthFunctionData(int32_t csr_id, bool integer_weights, bool non_negative_weights)
 	    : csr_id(csr_id), integer_weights(integer_weights), non_negative_weights(non_negative_weights) {
+	}
+	//! What the errors of the search name: the five-argument form is the search of ANY CHEAPEST, whose weights are the
+	//! COST the user wrote.
+	const char *ErrorName() const {
+		return non_negative_weights ? "ANY CHEAPEST" : CHEAPEST_PATH_LENGTH;
+	}
+	const char *WeightName() const {
+		return non_negative_weights ? "cost" : "weight";
 	}
 	//! cheapest_path_length(csr_id, vertex_count, source, destination): the weight type is that of a CSR built before
 	//! the query.

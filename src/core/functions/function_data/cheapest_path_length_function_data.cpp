@@ -4,8 +4,6 @@
 
 namespace duckdb {
 
-static constexpr const char *CHEAPEST_PATH_LENGTH = "cheapest_path_length";
-
 static LogicalType CheapestPathLengthType(bool integer_weights) {
 	return integer_weights ? LogicalType::BIGINT : LogicalType::DOUBLE;
 }

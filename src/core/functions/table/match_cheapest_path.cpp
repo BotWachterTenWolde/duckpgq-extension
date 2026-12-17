@@ -75,7 +75,17 @@ PGQEdgeCost PGQBindEdgeCost(ClientContext &context, const PropertyGraphTable &ed
 	auto statement = DuckPGQSQL::ParseSelect(
 	    "SELECT " + cost_sql + " FROM " + DuckPGQSQL::TableRef(edge_table, edge_binding), "DuckPGQ MATCH edge cost");
 	auto binder = Binder::CreateBinder(context);
-	auto type = binder->Bind(static_cast<SQLStatement &>(*statement)).types[0];
+	auto bound = binder->Bind(static_cast<SQLStatement &>(*statement));
+	// The COST becomes an argument of create_csr_edge, evaluated per edge: anything that plans to more than a
+	// projection of the edge table (an aggregate, a window function, a subquery) is not a value of one edge.
+	auto &plan = *bound.plan;
+	if (plan.type != LogicalOperatorType::LOGICAL_PROJECTION || plan.children.size() != 1 ||
+	    plan.children[0]->type != LogicalOperatorType::LOGICAL_GET) {
+		throw BinderException("The COST of the edge %s must be computed from the properties of one edge, without an "
+		                      "aggregate, a window function or a subquery, but is %s",
+		                      edge_binding, cost_sql);
+	}
+	auto type = bound.types[0];
 	if (!type.IsNumeric()) {
 		throw BinderException("The COST of the edge %s must be a number, but %s has type %s", edge_binding, cost_sql,
 		                      type.ToString());

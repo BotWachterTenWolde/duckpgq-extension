@@ -144,7 +144,29 @@ Binder Error: Property k.missing is never registered!
 statement error
 FROM GRAPH_TABLE (g MATCH ANY CHEAPEST (a:Person)-[k:Knows COST k.weight - 2]->*(b:Person) COLUMNS (a.id));
 ----
-Invalid Input Error: cheapest_path_length requires non-negative edge weights, found the weight -1
+Invalid Input Error: ANY CHEAPEST requires non-negative edge costs, found the cost -1
+
+# A cost that overflows BIGINT is an error, not a wrong cost.
+statement error
+FROM GRAPH_TABLE (g MATCH p = ANY CHEAPEST (a:Person WHERE a.id = 0)-[k:Knows COST k.weight + 4611686018427387904]->*(b:Person) COLUMNS (path_cost(p)));
+----
+Out of Range Error: ANY CHEAPEST: the length of a path overflows BIGINT
+
+# The COST is a value of one edge: no aggregate, window function or subquery.
+statement error
+FROM GRAPH_TABLE (g MATCH ANY CHEAPEST (a:Person)-[k:Knows COST sum(k.weight)]->*(b:Person) COLUMNS (a.id));
+----
+Binder Error: The COST of the edge k must be computed from the properties of one edge, without an aggregate, a window function or a subquery, but is sum(k.w)
+
+statement error
+FROM GRAPH_TABLE (g MATCH ANY CHEAPEST (a:Person)-[k:Knows COST row_number() OVER ()]->*(b:Person) COLUMNS (a.id));
+----
+Binder Error: The COST of the edge k must be computed from the properties of one edge
+
+statement error
+FROM GRAPH_TABLE (g MATCH ANY CHEAPEST (a:Person)-[k:Knows COST (SELECT 1)]->*(b:Person) COLUMNS (a.id));
+----
+Binder Error: The COST of the edge k must be computed from the properties of one edge
 
 # path_cost(p) needs an ANY CHEAPEST path, and is a value of the whole path, available in COLUMNS only.
 statement error
