@@ -232,6 +232,57 @@ q	0
 q	1
 r	1
 
+# A star of an undirected edge gives the stored row in both directions, and none of the columns its translation adds.
+query III
+FROM GRAPH_TABLE (things MATCH (x:Thing)-[e:likes]-(y:Thing) WHERE x.name = 'q' COLUMNS (x.name AS x, e.*)) ORDER BY a;
+----
+q	p	q
+q	q	r
+
+query IIIIII
+FROM GRAPH_TABLE (things MATCH (x:Thing)-[e:likes]-(y:Thing) WHERE x.name = 'q' COLUMNS (*)) ORDER BY a;
+----
+p	1	p	q	q	2
+r	3	q	r	q	2
+
+# A user column named rowid takes precedence over the row id, also for an undirected edge.
+statement ok
+CREATE TABLE stamped(s VARCHAR, d VARCHAR, rowid INT); INSERT INTO stamped VALUES ('p', 'q', 42);
+
+statement ok
+CREATE PROPERTY GRAPH stamps
+VERTEX TABLES (Thing)
+EDGE TABLES (stamped SOURCE KEY (s) REFERENCES Thing (name) DESTINATION KEY (d) REFERENCES Thing (name));
+
+query III
+FROM GRAPH_TABLE (stamps MATCH (x:Thing)-[e:stamped]-(y:Thing) COLUMNS (x.name AS x, e.rowid, e)) ORDER BY x;
+----
+p	42	{'s': p, 'd': q, 'rowid': 42}
+q	42	{'s': p, 'd': q, 'rowid': 42}
+
+query IIII
+FROM GRAPH_TABLE (stamps MATCH (x:Thing)-[e:stamped]-(y:Thing) COLUMNS (x.name AS x, e.*)) ORDER BY x;
+----
+p	q	42	p
+q	q	42	p
+
+# A star of an element without properties selects nothing, in either direction.
+query I
+FROM GRAPH_TABLE (pg MATCH (a:Person)-[k:Knows]->(b:Person) COLUMNS (a.person_id, k.*));
+----
+1
+
+query I
+FROM GRAPH_TABLE (pg MATCH (a:Person)-[k:Knows]-(b:Person) COLUMNS (a.person_id, k.*)) ORDER BY 1;
+----
+1
+2
+
+statement error
+FROM GRAPH_TABLE (pg MATCH (a:Person)-[k:Knows]-(b:Person) COLUMNS (k.*));
+----
+Binder Error: COLUMNS selects no column: the elements its stars cover export no properties
+
 # Field names keep their case and quoting.
 statement ok
 CREATE TABLE "Odd"("Na me" VARCHAR PRIMARY KEY, odd INT); INSERT INTO "Odd" VALUES ('z', 7);
