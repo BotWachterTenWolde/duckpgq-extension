@@ -118,7 +118,7 @@ idx_t PGQZeroOrOneBranchCount(vector<unique_ptr<MatchExpression>> &branches) {
 	return total;
 }
 
-void PGQCollectZeroLengthEdges(vector<unique_ptr<PathReference>> &path_list, vector<PathElement *> &edges) {
+void PGQCollectZeroLengthEdges(vector<unique_ptr<PathReference>> &path_list, vector<reference<PathElement>> &edges) {
 	for (auto &path_reference : path_list) {
 		auto subpath = PGQMatchFunction::GetSubPath(path_reference);
 		if (!subpath) {
@@ -130,7 +130,7 @@ void PGQCollectZeroLengthEdges(vector<unique_ptr<PathReference>> &path_list, vec
 			continue;
 		}
 		if (subpath->upper == 0) {
-			edges.push_back(edge.get());
+			edges.push_back(*edge);
 		}
 	}
 }
@@ -168,24 +168,26 @@ vector<unique_ptr<MatchExpression>> PGQExpandZeroOrOneEdges(vector<unique_ptr<Ma
 void PGQBindZeroLengthEdges(vector<unique_ptr<PathPattern>> &path_patterns,
                             const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map,
                             CreatePropertyGraphInfo &pg_table, unique_ptr<TableRef> &from_clause) {
-	vector<PathElement *> edges;
+	vector<reference<PathElement>> edges;
 	for (auto &path_pattern : path_patterns) {
 		PGQCollectZeroLengthEdges(path_pattern->path_elements, edges);
 	}
 	case_insensitive_set_t bound;
-	for (auto *edge : edges) {
-		if (alias_map.count(edge->variable_binding) || !bound.insert(edge->variable_binding).second) {
+	for (auto &edge_ref : edges) {
+		auto &edge = edge_ref.get();
+		if (alias_map.count(edge.variable_binding) || !bound.insert(edge.variable_binding).second) {
 			continue;
 		}
 		if (!from_clause) {
 			throw InternalException("A {0,0} edge needs the vertex it starts from in the FROM clause");
 		}
-		//! from_clause LEFT JOIN <edge table> <edge variable> ON false
+		//! from_clause LEFT JOIN <edge table> <edge variable> ON false. DuckDB plans it as a cross product with one row
+		//! of nulls and does not scan the edge table.
 		auto join = make_uniq<JoinRef>(JoinRefType::REGULAR);
 		join->type = JoinType::LEFT;
 		join->left = std::move(from_clause);
 		join->right = DuckPGQSQL::ParseFromTableRef(
-		    DuckPGQSQL::TableRef(*PGQMatchFunction::FindGraphTable(edge->label, pg_table), edge->variable_binding));
+		    DuckPGQSQL::TableRef(*PGQMatchFunction::FindGraphTable(edge.label, pg_table), edge.variable_binding));
 		join->condition = ConstantExpression::Boolean(false);
 		from_clause = std::move(join);
 	}
