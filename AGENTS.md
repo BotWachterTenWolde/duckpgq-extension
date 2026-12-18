@@ -165,7 +165,8 @@ vertex argument, `GetStringArgument` reads a further string argument the same wa
 option with its default),
 `CreateSelectNode`, `CreateTableFunctionSubquery` and a CSR CTE builder (`CreateDirectedCSRCTE`,
 `CreateUndirectedCSRCTE`), the way `pagerank.cpp` does. Take the CSR id from `DuckPGQState::NextCSRId` and pass it
-to both the CTE builder and `CreateSelectNode`, keep the working state out of the bind data
+to both the CTE builder and `CreateSelectNode`; an algorithm over the undirected CSR is that whole query in one call
+of `CreateUndirectedAlgorithmQuery`, the way `k_core.cpp` does. Keep the working state out of the bind data
 (cwida/duckpgq-extension#435), and
 compare results with networkx, igraph or Neo4j GDS on a graph large enough to matter. Tests in `test/sql/scalar/` or a new `test/sql/algorithms/`.
 
@@ -207,7 +208,7 @@ the result. A prepared `GRAPH_TABLE` query is tested with SQL `PREPARE` in a sql
   or a missing catalog), `TryGetPropertyGraphTableEntry` and `TryGetTableEntry` (null for anything that is not a
   table).
 - **CSR construction.** `compressed_sparse_row.hpp`: `CreateDirectedCSRCTE` (with `weight_sql` for a weighted
-  CSR), `CreateUndirectedCSRCTE` and their
+  CSR), `CreateUndirectedCSRCTE` (and `CreateUndirectedAlgorithmQuery`, the table function query around it) and their
   `Heterogeneous` forms (edge tables between two vertex tables, numbered by `PathFindingSourceCountSQL` /
   `PathFindingVertexCountSQL`), `CSRFilteredEdgesSQL` for a CSR over filtered edges, `EdgeEndpointsJoinSQL` (the
   join of edges to their source and destination vertices on all key columns, which every builder uses), and the
