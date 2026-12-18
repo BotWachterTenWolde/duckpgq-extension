@@ -4,6 +4,7 @@
 #include "duckpgq/core/functions/table/match_column_stars.hpp"
 #include "duckpgq/core/functions/table/match_element_labels.hpp"
 #include "duckpgq/core/functions/table/match_element_rewrite.hpp"
+#include "duckpgq/core/functions/table/match_repeated_vertex.hpp"
 #include "duckpgq/core/functions/table/match_zero_length.hpp"
 #include "duckpgq/core/parser/duckpgq_grammar.hpp"
 
@@ -1910,6 +1911,8 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 	for (auto &path_pattern : ref->path_patterns) {
 		PGQApplyEdgeSublabelFilters(path_pattern->path_elements, *pg_table);
 	}
+	// After the references are resolved and checked against the variables the user wrote.
+	PGQSeparateRepeatedPathEndpoints(ref->path_patterns);
 
 	for (idx_t idx_i = 0; idx_i < ref->path_patterns.size(); idx_i++) {
 		auto &path_pattern = ref->path_patterns[idx_i];
