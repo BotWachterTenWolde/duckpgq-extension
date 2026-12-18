@@ -24,7 +24,8 @@ using LaneSet = std::bitset<LANE_LIMIT>;
 
 //! One pass of a multi-lane BFS: [next] gets the vertices that the lanes of [visit] reach over one edge and that they
 //! had not seen, and [seen] gets them too. [on_edge](i, offset, n) is called for every edge e[offset] = n from a vertex
-//! i that a lane visits, before [next] and [seen] are merged. Returns whether any lane reached a vertex it had not seen.
+//! i that a lane visits, before [next] and [seen] are merged. Returns whether any lane reached a vertex it had not
+//! seen.
 template <class ON_EDGE>
 bool ExpandLanes(int64_t v_size, const int64_t *v, const vector<int64_t> &e, vector<LaneSet> &seen,
                  const vector<LaneSet> &visit, vector<LaneSet> &next, ON_EDGE &&on_edge) {

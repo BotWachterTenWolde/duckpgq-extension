@@ -50,7 +50,8 @@ public:
 	//! Fills in the default catalog and schema, deciding whether a lone qualifier is a schema or a catalog.
 	static QualifiedName ResolvePropertyGraphName(ClientContext &context, const QualifiedName &pg_name);
 	//! CSR [id] for the function [function_name], as it is: for the functions that inspect a CSR. Throws an
-	//! InvalidInputException when there is no CSR [id]; csr_list only holds CSRs whose vertices are built. Takes csr_lock.
+	//! InvalidInputException when there is no CSR [id]; csr_list only holds CSRs whose vertices are built. Takes
+	//! csr_lock.
 	CSR &GetCSR(int32_t id, const string &function_name);
 	//! Like GetCSR, but returns nullptr when no CSR with this id exists, for the kernels to which a missing CSR is a
 	//! graph without edges. Takes csr_lock for the lookup.

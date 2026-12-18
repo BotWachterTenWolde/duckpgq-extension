@@ -233,7 +233,9 @@ the result. A prepared `GRAPH_TABLE` query is tested with SQL `PREPARE` in a sql
 - **Multi-lane searches.** `RunLaneSearches` and `ExecuteLaneSearches` (`lane_search.hpp`) answer one search per row,
   `LANE_LIMIT` rows at a time on bit lanes, with NULL and equal endpoints, the passes and the interrupt checks in one
   place; a search supplies the expansion step and what it writes per row (`iterativelength`, `iterativelength2`,
-  `iterativelengthbidirectional`, `shortestpath`). `ExpandLanes` is the plain BFS step.
+  `iterativelengthbidirectional`, `shortestpath`), and reject a vertex count other than the CSR's and endpoints
+  that are not vertices. `ExpandLanes` is the BFS step, with an edge visitor for a search that records more per edge
+  (the parents of `shortestpath`).
 - **Interrupts.** `InterruptChecker` (`interrupt_checker.hpp`) for the loops of a kernel, see section 8.
 - **Memory.** `DuckPGQMemoryReservation` (`memory_reservation.hpp`), see section 7. `DuckPGQBitmap` for a
   per-vertex bit set.
@@ -308,7 +310,9 @@ Not tracked:
   cwida/duckpgq-extension#413.
 - **Two lane drivers of their own.** `reachability` (one lane per distinct source, run to a fixpoint) and the
   multi-source form of `iterativelengthbounded` (`BoundedLengthLanes` in `shortest_path.cpp`, lanes grouped by bounds)
-  assign their lanes differently from `RunLaneSearches` and keep their own drivers. `delete_csr` erases from
+  assign their lanes differently from `RunLaneSearches` and keep their own drivers; `reachability` shares only the
+  plain `ExpandLanes` step and the checks of the vertex count and endpoints. The bounded searches answer an endpoint
+  outside `v_size` with NULL but do not compare `v_size` with the CSR. `delete_csr` erases from
   `csr_list` without `csr_lock`: cwida/duckpgq-extension#434.
 - **`CSR` allocates its arrays outside the buffer manager.** `v` is an `unsafe_unique_array` and `e`, `edge_ids`
   and the weights are `std::vector`s, all counted by the reservation in `CSR::memory`; they could be buffer-manager

@@ -74,8 +74,8 @@ static bool BfsWithoutArrayVariant(bool exit_early, const int64_t *v, const vect
 	return exit_early;
 }
 
-static pair<bool, size_t> BfsTempStateVariant(bool exit_early, const int64_t *v, const vector<int64_t> &e, int64_t input_size,
-                                              vector<std::bitset<LANE_LIMIT>> &seen,
+static pair<bool, size_t> BfsTempStateVariant(bool exit_early, const int64_t *v, const vector<int64_t> &e,
+                                              int64_t input_size, vector<std::bitset<LANE_LIMIT>> &seen,
                                               vector<std::bitset<LANE_LIMIT>> &visit,
                                               vector<std::bitset<LANE_LIMIT>> &visit_next) {
 	size_t num_nodes_to_visit = 0;
@@ -106,9 +106,9 @@ static pair<bool, size_t> BfsTempStateVariant(bool exit_early, const int64_t *v,
 	return pair<bool, size_t>(exit_early, num_nodes_to_visit);
 }
 
-static bool BfsWithArrayVariant(bool exit_early, const int64_t *v, const vector<int64_t> &e, vector<std::bitset<LANE_LIMIT>> &seen,
-                                vector<std::bitset<LANE_LIMIT>> &visit, vector<std::bitset<LANE_LIMIT>> &visit_next,
-                                vector<int64_t> &visit_list) {
+static bool BfsWithArrayVariant(bool exit_early, const int64_t *v, const vector<int64_t> &e,
+                                vector<std::bitset<LANE_LIMIT>> &seen, vector<std::bitset<LANE_LIMIT>> &visit,
+                                vector<std::bitset<LANE_LIMIT>> &visit_next, vector<int64_t> &visit_list) {
 	unordered_set<int64_t> neighbours_set;
 	for (int64_t i : visit_list) {
 		for (int64_t index = v[i]; index < v[i + 1]; index++) {
@@ -183,8 +183,8 @@ static void ReachabilityFunction(DataChunk &args, ExpressionState &state, Vector
 
 		//! mapping of src_value ->  (bfs_num/lane, vector of indices in src_data)
 		unordered_map<int64_t, pair<int16_t, vector<idx_t>>> lane_map;
-		auto curr_batch_size =
-		    InitialiseBfs(input_size, result_size, args.size(), src_values, target_values, seen, visit, visit_next, lane_map);
+		auto curr_batch_size = InitialiseBfs(input_size, result_size, args.size(), src_values, target_values, seen,
+		                                     visit, visit_next, lane_map);
 		int mode = 0;
 		bool exit_early = false;
 		while (!exit_early) {

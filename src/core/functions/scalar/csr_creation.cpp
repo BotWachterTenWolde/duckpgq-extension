@@ -42,8 +42,7 @@ static void CsrInitializeVertex(ClientContext &client, DuckPGQState &context, in
 	}
 }
 
-static void CsrInitializeEdge(ClientContext &client, DuckPGQState &context, CSR &csr, int64_t v_size,
-                              int64_t e_size) {
+static void CsrInitializeEdge(ClientContext &client, DuckPGQState &context, CSR &csr, int64_t v_size, int64_t e_size) {
 	const lock_guard<mutex> csr_init_lock(context.csr_lock);
 	if (csr.initialized_e) {
 		return;
