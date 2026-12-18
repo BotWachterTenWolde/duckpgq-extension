@@ -26,7 +26,7 @@ EDGE TABLES (
 # The same values as networkx.pagerank with alpha 0.85 and the personalization {0: 1}; vertex 4 is not reachable from
 # the source and has no rank
 query IR
-SELECT id, round(pagerank, 4) FROM personalized_pagerank(pg, student, know, 0) ORDER BY id;
+SELECT id, round(pagerank, 4) FROM personalized_pagerank('pg', 'student', 'know', 0) ORDER BY id;
 ----
 0	0.4108
 1	0.1164
@@ -36,7 +36,7 @@ SELECT id, round(pagerank, 4) FROM personalized_pagerank(pg, student, know, 0) O
 
 # The source keeps at least the restart probability; the ranks sum to one
 query IR
-SELECT id, round(pagerank, 4) FROM personalized_pagerank(pg, student, know, 4) ORDER BY id;
+SELECT id, round(pagerank, 4) FROM personalized_pagerank('pg', 'student', 'know', 4) ORDER BY id;
 ----
 0	0.2968
 1	0.0841
@@ -45,7 +45,7 @@ SELECT id, round(pagerank, 4) FROM personalized_pagerank(pg, student, know, 4) O
 4	0.15
 
 query R
-SELECT round(sum(pagerank), 6) FROM personalized_pagerank(pg, student, know, 4);
+SELECT round(sum(pagerank), 6) FROM personalized_pagerank('pg', 'student', 'know', 4);
 ----
 1.0
 
@@ -63,7 +63,7 @@ EDGE TABLES (road SOURCE KEY (a) REFERENCES city (name) DESTINATION KEY (b) REFE
 
 # Gouda has no outgoing road: its rank goes back to the source, as in networkx
 query TR
-SELECT name, round(pagerank, 4) FROM personalized_pagerank(roads, city, road, 'Utrecht') ORDER BY name;
+SELECT name, round(pagerank, 4) FROM personalized_pagerank('roads', 'city', 'road', 'Utrecht') ORDER BY name;
 ----
 Delft	0.2952
 Gouda	0.1066
@@ -72,7 +72,7 @@ Utrecht	0.3473
 
 # A source without outgoing edges keeps all the rank
 query TR
-SELECT name, pagerank FROM personalized_pagerank(roads, city, road, 'Gouda') ORDER BY name;
+SELECT name, pagerank FROM personalized_pagerank('roads', 'city', 'road', 'Gouda') ORDER BY name;
 ----
 Delft	0.0
 Gouda	1.0
@@ -82,7 +82,7 @@ Utrecht	0.0
 # Two sources in one query are two CSRs with their own ranks
 query TRR
 SELECT name, round(u.pagerank, 4), round(g.pagerank, 4)
-FROM personalized_pagerank(roads, city, road, 'Utrecht') u JOIN personalized_pagerank(roads, city, road, 'Gouda') g USING (name)
+FROM personalized_pagerank('roads', 'city', 'road', 'Utrecht') u JOIN personalized_pagerank('roads', 'city', 'road', 'Gouda') g USING (name)
 ORDER BY name;
 ----
 Delft	0.2952	0.0
@@ -100,7 +100,7 @@ VERTEX TABLES (city PROPERTIES (name) LABEL city)
 EDGE TABLES (no_road SOURCE KEY (a) REFERENCES city (name) DESTINATION KEY (b) REFERENCES city (name) LABEL no_road);
 
 query TR
-SELECT name, pagerank FROM personalized_pagerank(empty_roads, city, no_road, 'Leiden') ORDER BY name;
+SELECT name, pagerank FROM personalized_pagerank('empty_roads', 'city', 'no_road', 'Leiden') ORDER BY name;
 ----
 Delft	0.0
 Gouda	0.0
@@ -109,22 +109,22 @@ Utrecht	0.0
 
 # A source key that no vertex has
 statement error
-SELECT * FROM personalized_pagerank(roads, city, road, 'Amsterdam');
+SELECT * FROM personalized_pagerank('roads', 'city', 'road', 'Amsterdam');
 ----
 Invalid Input Error: personalized_pagerank: the source vertex does not exist
 
 statement error
-SELECT * FROM personalized_pagerank(roads, city, road, NULL);
+SELECT * FROM personalized_pagerank('roads', 'city', 'road', NULL);
 ----
 Invalid Input Error: personalized_pagerank: the source vertex must not be NULL
 
 statement error
-SELECT * FROM personalized_pagerank(roads, nocity, road, 'Utrecht');
+SELECT * FROM personalized_pagerank('roads', 'nocity', 'road', 'Utrecht');
 ----
 Binder Error: Label 'nocity' not found
 
 statement error
-SELECT * FROM personalized_pagerank(NULL, city, road, 'Utrecht');
+SELECT * FROM personalized_pagerank(NULL, 'city', 'road', 'Utrecht');
 ----
 Invalid Input Error: personalized_pagerank: the property graph name must not be NULL
 
