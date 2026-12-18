@@ -23,9 +23,11 @@ namespace duckdb {
 using LaneSet = std::bitset<LANE_LIMIT>;
 
 //! One pass of a multi-lane BFS: [next] gets the vertices that the lanes of [visit] reach over one edge and that they
-//! had not seen, and [seen] gets them too. Returns whether any lane reached a vertex it had not seen.
-inline bool ExpandLanes(int64_t v_size, const int64_t *v, const vector<int64_t> &e, vector<LaneSet> &seen,
-                        const vector<LaneSet> &visit, vector<LaneSet> &next) {
+//! had not seen, and [seen] gets them too. [on_edge](i, offset, n) is called for every edge e[offset] = n from a vertex
+//! i that a lane visits, before [next] and [seen] are merged. Returns whether any lane reached a vertex it had not seen.
+template <class ON_EDGE>
+bool ExpandLanes(int64_t v_size, const int64_t *v, const vector<int64_t> &e, vector<LaneSet> &seen,
+                 const vector<LaneSet> &visit, vector<LaneSet> &next, ON_EDGE &&on_edge) {
 	for (int64_t i = 0; i < v_size; i++) {
 		next[i] = 0;
 	}
@@ -34,7 +36,9 @@ inline bool ExpandLanes(int64_t v_size, const int64_t *v, const vector<int64_t> 
 			continue;
 		}
 		for (auto offset = v[i]; offset < v[i + 1]; offset++) {
-			next[e[offset]] |= visit[i];
+			auto n = e[offset];
+			next[n] |= visit[i];
+			on_edge(i, offset, n);
 		}
 	}
 	bool change = false;
@@ -44,6 +48,12 @@ inline bool ExpandLanes(int64_t v_size, const int64_t *v, const vector<int64_t> 
 		change |= next[i].any();
 	}
 	return change;
+}
+
+//! The plain BFS pass.
+inline bool ExpandLanes(int64_t v_size, const int64_t *v, const vector<int64_t> &e, vector<LaneSet> &seen,
+                        const vector<LaneSet> &visit, vector<LaneSet> &next) {
+	return ExpandLanes(v_size, v, e, seen, visit, next, [](int64_t, int64_t, int64_t) {});
 }
 
 //! Answers one search per row from [sources] to [destinations], up to LANE_LIMIT rows at once, each on a bit lane. A

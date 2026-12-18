@@ -48,30 +48,14 @@ public:
 		parent_edge[Slot(source, lane)] = SOURCE_EDGE;
 	}
 	bool Expand(int64_t) {
-		for (int64_t i = 0; i < v_size; i++) {
-			next[i] = 0;
-		}
-		for (int64_t i = 0; i < v_size; i++) {
-			if (visit[i].none()) {
-				continue;
-			}
-			for (auto offset = v[i]; offset < v[i + 1]; offset++) {
-				auto n = e[offset];
-				next[n] |= visit[i];
-				for (idx_t lane = 0; lane < LANE_LIMIT; lane++) {
-					if (visit[i][lane] && parent_vertex[Slot(n, lane)] == NO_PARENT) {
-						parent_vertex[Slot(n, lane)] = i;
-						parent_edge[Slot(n, lane)] = edge_ids[offset];
-					}
+		auto change = ExpandLanes(v_size, v, e, seen, visit, next, [&](int64_t i, int64_t offset, int64_t n) {
+			for (idx_t lane = 0; lane < LANE_LIMIT; lane++) {
+				if (visit[i][lane] && parent_vertex[Slot(n, lane)] == NO_PARENT) {
+					parent_vertex[Slot(n, lane)] = i;
+					parent_edge[Slot(n, lane)] = edge_ids[offset];
 				}
 			}
-		}
-		bool change = false;
-		for (int64_t i = 0; i < v_size; i++) {
-			next[i] &= ~seen[i];
-			seen[i] |= next[i];
-			change |= next[i].any();
-		}
+		});
 		std::swap(visit, next);
 		return change;
 	}
