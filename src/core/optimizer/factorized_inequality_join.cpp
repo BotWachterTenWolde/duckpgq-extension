@@ -247,7 +247,8 @@ FactorizedJoinOptimizer::CreateInequalityBranch(unique_ptr<LogicalOperator> &op,
 	LogicalOperatorDeepCopy deep_copy(optimizer.binder, nullptr);
 	try {
 		branch = deep_copy.DeepCopy(op);
-	} catch (std::exception &) {
+	} catch (NotImplementedException &) {
+		// An operator the copy does not support: leave the plan as it is
 		return nullptr;
 	}
 	CopyEstimates(*op, *branch);

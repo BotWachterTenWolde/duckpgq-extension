@@ -58,10 +58,15 @@ private:
 	//! Whether the subtree has one such join and it emits enough rows to pay for evaluating the subtree twice
 	static bool InequalityPays(LogicalOperator &child);
 	//! A copy of the aggregate `op` over the join without the inequality, or with `=` in its place when `equal`;
-	//! appends the count of the input of each sum and records its position in `sum_counts`
+	//! appends the count of the input of each sum and records its position in `sum_counts`. `join` is set to that join
+	//! in the copy. Null when the plan cannot be copied
 	unique_ptr<LogicalOperator> CreateInequalityBranch(unique_ptr<LogicalOperator> &op, bool equal,
 	                                                   const vector<FactorizedAggregateKind> &kinds,
-	                                                   vector<idx_t> &sum_counts);
+	                                                   vector<idx_t> &sum_counts,
+	                                                   optional_ptr<LogicalComparisonJoin> &join);
+	//! Factorizes the aggregate of a branch; true when `join`, the former inequality join, was factorized
+	bool FactorizeInequalityBranch(unique_ptr<LogicalOperator> &branch, const vector<FactorizedAggregateKind> &kinds,
+	                               LogicalComparisonJoin &join);
 	//! The sum over the first branch minus the one over the second, NULL when no counted input is left
 	unique_ptr<Expression> SubtractSums(unique_ptr<Expression> sums[2], unique_ptr<Expression> counts[2],
 	                                    const LogicalType &type);
@@ -109,6 +114,9 @@ private:
 	Optimizer &optimizer;
 	unique_ptr<LogicalOperator> *root = nullptr;
 	bool changed = false;
+	//! The join whose factorization `FactorizeJoin` reports in `watched_join_factorized`
+	optional_ptr<LogicalComparisonJoin> watched_join;
+	bool watched_join_factorized = false;
 	//! Use the dedicated operator instead of GROUP BY + hash join when both join sides collapse
 	bool use_operator = true;
 	//! Let the operator count into a dense array when the key bounds are known
