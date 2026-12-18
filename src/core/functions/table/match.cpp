@@ -420,83 +420,57 @@ unique_ptr<TableRef> PGQMatchFunction::MatchBindReplace(ClientContext &context, 
 	return std::move(result);
 }
 
-unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, DuckPGQState &duckpgq_state,
-                                                        MatchExpression &match_ref,
-                                                        CreatePropertyGraphInfo &pg_table_ref,
-                                                        const string &matchnum_sql) {
-	auto *ref = &match_ref;
-	auto *pg_table = &pg_table_ref;
-	vector<unique_ptr<ParsedExpression>> conditions;
+namespace {
 
-	auto final_select_node = make_uniq<SelectNode>();
-	case_insensitive_map_t<shared_ptr<PropertyGraphTable>> alias_map;
-	VertexJoinMap vertex_joins;
-
-	int32_t extra_alias_counter = 0;
-	PathFindingCSRs csrs(context, duckpgq_state);
-	OptionalMatches optional_matches;
-	for (auto &path_pattern : ref->path_patterns) {
-		for (auto &path_reference : path_pattern->path_elements) {
-			PGQCountBindings(*path_reference, optional_matches.binding_counts);
-		}
-	}
-	PGQResolveElementLabels(ref->path_patterns, *pg_table);
-
-	// Maps from graph element alias to table, including vertex and edge tables.
-	case_insensitive_map_t<shared_ptr<PropertyGraphTable>> alias_to_vertex_and_edge_tables;
-	bool all_labels_known = true;
-	for (auto &path_pattern : ref->path_patterns) {
+// The element table of every element variable of [ref]. all_labels_known is false when a label names no table of the
+// graph, which the path translation reports.
+case_insensitive_map_t<shared_ptr<PropertyGraphTable>>
+PGQElementTables(MatchExpression &ref, const CreatePropertyGraphInfo &pg_table, bool &all_labels_known) {
+	case_insensitive_map_t<shared_ptr<PropertyGraphTable>> element_tables;
+	all_labels_known = true;
+	for (auto &path_pattern : ref.path_patterns) {
 		vector<PathElement *> elements;
 		PGQFlattenPathElements(path_pattern->path_elements, elements);
 		for (auto *element : elements) {
-			auto table = pg_table->label_map.find(element->label);
-			if (table == pg_table->label_map.end()) {
+			auto table = pg_table.label_map.find(element->label);
+			if (table == pg_table.label_map.end()) {
 				all_labels_known = false;
 				continue;
 			}
-			alias_to_vertex_and_edge_tables[element->variable_binding] = table->second;
+			element_tables[element->variable_binding] = table->second;
 		}
 	}
+	return element_tables;
+}
 
-	// Properties: check the selected ones against the property names, then resolve every property reference of the
-	// MATCH to its column. This happens before the path translation, which consumes the element WHERE clauses, so
-	// everything after this point sees column references only. An unknown label is reported by the path translation.
-	if (all_labels_known) {
-		for (auto &column : ref->column_list) {
-			PGQNormalizeGraphElementRefs(column, alias_to_vertex_and_edge_tables);
-		}
-		PGQNormalizeGraphElementRefs(ref->where_clause, alias_to_vertex_and_edge_tables);
-		PGQCheckPropertyRefs(*ref, alias_to_vertex_and_edge_tables);
-		CheckColumnBinding(*pg_table, *ref, alias_to_vertex_and_edge_tables);
-		PGQResolvePropertyRefs(*ref, alias_to_vertex_and_edge_tables);
-
-		// ELEMENT_ID of an element variable becomes an expression over its rowid, and a bare element variable the
-		// struct of its row, before the path translation consumes the element WHERE clauses and before vertex-join
-		// elimination, which keeps a vertex whose rowid is used.
-		PGQRewriteMatchFunctions(context, *ref, alias_to_vertex_and_edge_tables, matchnum_sql);
+// Properties: check the selected ones against the property names, then resolve every property reference of the MATCH
+// to its column. This happens before the path translation, which consumes the element WHERE clauses, so everything
+// after this point sees column references only.
+void PGQBindElementReferences(ClientContext &context, MatchExpression &ref, const CreatePropertyGraphInfo &pg_table,
+                              const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &element_tables,
+                              const string &matchnum_sql) {
+	for (auto &column : ref.column_list) {
+		PGQNormalizeGraphElementRefs(column, element_tables);
 	}
+	PGQNormalizeGraphElementRefs(ref.where_clause, element_tables);
+	PGQCheckPropertyRefs(ref, element_tables);
+	PGQMatchFunction::CheckColumnBinding(pg_table, ref, element_tables);
+	PGQResolvePropertyRefs(ref, element_tables);
 
-	// After the property references are resolved: a sublabel filter references the discriminator column, which need
-	// not be a property.
-	for (auto &path_pattern : ref->path_patterns) {
-		PGQApplyEdgeSublabelFilters(path_pattern->path_elements, *pg_table);
-	}
+	// ELEMENT_ID of an element variable becomes an expression over its rowid, and a bare element variable the struct
+	// of its row, before the path translation consumes the element WHERE clauses and before vertex-join elimination,
+	// which keeps a vertex whose rowid is used.
+	PGQRewriteMatchFunctions(context, ref, element_tables, matchnum_sql);
+}
 
-	for (idx_t idx_i = 0; idx_i < ref->path_patterns.size(); idx_i++) {
-		auto &path_pattern = ref->path_patterns[idx_i];
-		// Check if the element is PathElement or a Subpath with potentially many
-		// items
-		ProcessPathList(path_pattern->path_elements, conditions, final_select_node, alias_map, *pg_table,
-		                extra_alias_counter, *ref, vertex_joins, csrs, optional_matches);
-	}
-
-	if (ref->where_clause) {
-		conditions.push_back(std::move(ref->where_clause));
-	}
-
+// Expand the stars of the column list into a reference to every property of the element variables, so vertex-join
+// elimination judges each column like an explicit reference: a vertex whose properties are all key columns can still
+// be left out. A star that cannot be expanded is kept and disqualifies the vertices it may cover.
+void PGQExpandColumnStars(MatchExpression &ref,
+                          const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &element_tables) {
 	// Generated aliases of anonymous elements, which the unqualified COLUMNS (*) does not expand.
 	case_insensitive_set_t anonymous_aliases;
-	for (auto &path_pattern : ref->path_patterns) {
+	for (auto &path_pattern : ref.path_patterns) {
 		vector<PathElement *> elements;
 		PGQFlattenPathElements(path_pattern->path_elements, elements);
 		for (auto *element : elements) {
@@ -507,16 +481,13 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 	}
 	// COLUMNS (*) also skips edge variables that are not bound to an edge row.
 	auto unexpanded_aliases = anonymous_aliases;
-	for (auto &path_pattern : ref->path_patterns) {
+	for (auto &path_pattern : ref.path_patterns) {
 		PGQCollectUnboundEdgeAliases(path_pattern->path_elements, unexpanded_aliases);
 	}
 
-	// Expand the stars of the column list into a reference to every property of the element variables, so vertex-join
-	// elimination below judges each column like an explicit reference: a vertex whose properties are all key columns
-	// can still be left out. A star that cannot be expanded is kept and disqualifies the vertices it may cover.
 	vector<unique_ptr<ParsedExpression>> expanded_column_list;
 	bool star_without_properties = false;
-	for (auto &expression : ref->column_list) {
+	for (auto &expression : ref.column_list) {
 		if (expression->GetExpressionClass() != ExpressionClass::STAR) {
 			expanded_column_list.push_back(std::move(expression));
 			continue;
@@ -524,16 +495,15 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 		auto &star_expression = expression->Cast<StarExpression>();
 		auto &relation_name = star_expression.RelationName();
 		if (!relation_name.empty()) {
-			auto tbl_iter = alias_to_vertex_and_edge_tables.find(relation_name.GetIdentifierName());
-			if (tbl_iter == alias_to_vertex_and_edge_tables.end()) {
+			auto tbl_iter = element_tables.find(relation_name.GetIdentifierName());
+			if (tbl_iter == element_tables.end()) {
 				continue;
 			}
 		}
 
-		auto selected_col_exprs =
-		    relation_name.empty()
-		        ? GetColRefExprFromPg(alias_to_vertex_and_edge_tables, unexpanded_aliases)
-		        : GetColRefExprFromPg(alias_to_vertex_and_edge_tables, relation_name.GetIdentifierName());
+		auto selected_col_exprs = relation_name.empty()
+		                              ? GetColRefExprFromPg(element_tables, unexpanded_aliases)
+		                              : GetColRefExprFromPg(element_tables, relation_name.GetIdentifierName());
 
 		// Without element variables there is nothing to expand; falling back to the plain star would expose the
 		// columns of the anonymous elements.
@@ -551,21 +521,24 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 	if (star_without_properties && expanded_column_list.empty()) {
 		throw BinderException("COLUMNS selects no column: the elements its stars cover export no properties");
 	}
-	ref->column_list = std::move(expanded_column_list);
+	ref.column_list = std::move(expanded_column_list);
+}
 
-	// Vertex-join elimination: at this point every expression of the translated query is either in the column list
-	// or in conditions, so the planner can see all references to each vertex variable.
-	// The conditions of optional segments end up in their LEFT JOIN, but may reference other vertices; let the planner
-	// see and rewrite them along with the WHERE conditions, then take them back.
+// Vertex-join elimination: at this point every expression of the translated query is either in the column list or in
+// conditions, so the planner can see all references to each vertex variable. The conditions of optional segments end
+// up in their LEFT JOIN, but may reference other vertices; let the planner see and rewrite them along with the WHERE
+// conditions, then take them back. Appends the vertex-edge join conditions to conditions.
+void PGQPlanVertexElimination(VertexEliminationPlanner &vertex_elimination,
+                              vector<unique_ptr<ParsedExpression>> &column_list,
+                              vector<unique_ptr<ParsedExpression>> &conditions, OptionalMatches &optional_matches) {
 	const auto mandatory_condition_count = conditions.size();
 	for (auto &segment : optional_matches.segments) {
 		for (auto &condition : segment.conditions) {
 			conditions.push_back(std::move(condition));
 		}
 	}
-	VertexEliminationPlanner vertex_elimination(context, vertex_joins, alias_map, pg_table->verified);
-	vertex_elimination.Plan(ref->column_list, conditions);
-	vertex_elimination.RewriteReferences(ref->column_list, conditions);
+	vertex_elimination.Plan(column_list, conditions);
+	vertex_elimination.RewriteReferences(column_list, conditions);
 	auto segment_condition_idx = mandatory_condition_count;
 	for (auto &segment : optional_matches.segments) {
 		for (auto &condition : segment.conditions) {
@@ -574,24 +547,33 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 	}
 	conditions.erase(conditions.begin() + static_cast<int64_t>(mandatory_condition_count), conditions.end());
 	vertex_elimination.EmitJoinConditions(conditions);
+}
 
-	// Go through all aliases encountered
+// Adds to from_clause the element tables that are not eliminated, the null rows of the {0,0} edges and the LEFT JOINs
+// of the optional segments.
+void PGQAppendElementTables(unique_ptr<TableRef> &from_clause, MatchExpression &ref,
+                            const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map,
+                            CreatePropertyGraphInfo &pg_table, const VertexEliminationPlanner &vertex_elimination,
+                            OptionalMatches &optional_matches) {
 	for (auto &table_alias_entry : alias_map) {
 		if (vertex_elimination.IsEliminated(table_alias_entry.first)) {
 			continue;
 		}
 		auto table_ref =
 		    DuckPGQSQL::ParseFromTableRef(DuckPGQSQL::TableRef(*table_alias_entry.second, table_alias_entry.first));
-		PGQAppendCrossJoin(final_select_node->from_table, std::move(table_ref));
+		PGQAppendCrossJoin(from_clause, std::move(table_ref));
 	}
-	PGQBindZeroLengthEdges(ref->path_patterns, alias_map, *pg_table, final_select_node->from_table);
+	PGQBindZeroLengthEdges(ref.path_patterns, alias_map, pg_table, from_clause);
 	for (auto &segment : optional_matches.segments) {
-		PGQAppendOptionalSegment(segment, final_select_node->from_table);
+		PGQAppendOptionalSegment(segment, from_clause);
 	}
+}
 
-	std::vector<unique_ptr<ParsedExpression>> final_column_list;
+// The select list of the translation, from the COLUMNS clause.
+vector<unique_ptr<ParsedExpression>> PGQSelectList(vector<unique_ptr<ParsedExpression>> &column_list) {
+	vector<unique_ptr<ParsedExpression>> final_column_list;
 
-	for (auto &expression : ref->column_list) {
+	for (auto &expression : column_list) {
 		unordered_set<string> named_subpaths;
 
 		// Handle ColumnRefExpression.
@@ -635,9 +617,55 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 		// By default, directly handle expression without further processing.
 		final_column_list.emplace_back(std::move(expression));
 	}
+	return final_column_list;
+}
+
+} // namespace
+
+unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, DuckPGQState &duckpgq_state,
+                                                        MatchExpression &ref, CreatePropertyGraphInfo &pg_table,
+                                                        const string &matchnum_sql) {
+	vector<unique_ptr<ParsedExpression>> conditions;
+	auto final_select_node = make_uniq<SelectNode>();
+	case_insensitive_map_t<shared_ptr<PropertyGraphTable>> alias_map;
+	VertexJoinMap vertex_joins;
+	int32_t extra_alias_counter = 0;
+	PathFindingCSRs csrs(context, duckpgq_state);
+	OptionalMatches optional_matches;
+	for (auto &path_pattern : ref.path_patterns) {
+		for (auto &path_reference : path_pattern->path_elements) {
+			PGQCountBindings(*path_reference, optional_matches.binding_counts);
+		}
+	}
+	PGQResolveElementLabels(ref.path_patterns, pg_table);
+
+	bool all_labels_known;
+	auto element_tables = PGQElementTables(ref, pg_table, all_labels_known);
+	if (all_labels_known) {
+		PGQBindElementReferences(context, ref, pg_table, element_tables, matchnum_sql);
+	}
+	// After the property references are resolved: a sublabel filter references the discriminator column, which need
+	// not be a property.
+	for (auto &path_pattern : ref.path_patterns) {
+		PGQApplyEdgeSublabelFilters(path_pattern->path_elements, pg_table);
+	}
+
+	for (auto &path_pattern : ref.path_patterns) {
+		ProcessPathList(path_pattern->path_elements, conditions, final_select_node, alias_map, pg_table,
+		                extra_alias_counter, ref, vertex_joins, csrs, optional_matches);
+	}
+	if (ref.where_clause) {
+		conditions.push_back(std::move(ref.where_clause));
+	}
+
+	PGQExpandColumnStars(ref, element_tables);
+	VertexEliminationPlanner vertex_elimination(context, vertex_joins, alias_map, pg_table.verified);
+	PGQPlanVertexElimination(vertex_elimination, ref.column_list, conditions, optional_matches);
+	PGQAppendElementTables(final_select_node->from_table, ref, alias_map, pg_table, vertex_elimination,
+	                       optional_matches);
 
 	final_select_node->where_clause = CreateWhereClause(conditions);
-	final_select_node->select_list = std::move(final_column_list);
+	final_select_node->select_list = PGQSelectList(ref.column_list);
 	return final_select_node;
 }
 
