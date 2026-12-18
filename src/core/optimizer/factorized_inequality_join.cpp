@@ -242,7 +242,8 @@ bool FactorizedJoinOptimizer::CanSubtractInequality(const LogicalAggregate &aggr
 unique_ptr<LogicalOperator>
 FactorizedJoinOptimizer::CreateInequalityBranch(unique_ptr<LogicalOperator> &op, bool equal,
                                                 const vector<FactorizedAggregateKind> &kinds,
-                                                vector<idx_t> &sum_counts) {
+                                                vector<idx_t> &sum_counts,
+                                                optional_ptr<LogicalComparisonJoin> &join) {
 	unique_ptr<LogicalOperator> branch;
 	LogicalOperatorDeepCopy deep_copy(optimizer.binder, nullptr);
 	try {
@@ -268,7 +269,7 @@ FactorizedJoinOptimizer::CreateInequalityBranch(unique_ptr<LogicalOperator> &op,
 		aggr.expressions.push_back(std::move(count));
 	}
 	aggr.ResolveOperatorTypes();
-	auto join = FindInequalityJoin(*aggr.children[0]);
+	join = FindInequalityJoin(*aggr.children[0]);
 	idx_t inequality = 0;
 	if (!join || !IsInequalityJoin(*join, inequality)) {
 		throw InternalException("FactorizedJoinOptimizer: the copied plan has no inequality join");
@@ -279,6 +280,23 @@ FactorizedJoinOptimizer::CreateInequalityBranch(unique_ptr<LogicalOperator> &op,
 		DropInequality(*join, inequality);
 	}
 	return branch;
+}
+
+bool FactorizedJoinOptimizer::FactorizeInequalityBranch(unique_ptr<LogicalOperator> &branch,
+                                                        const vector<FactorizedAggregateKind> &kinds,
+                                                        LogicalComparisonJoin &join) {
+	// References created by factorizing a branch only live inside that branch; a nested rewrite watches its own join
+	auto plan_root = root;
+	auto outer_join = watched_join;
+	auto outer_factorized = watched_join_factorized;
+	root = &branch;
+	watched_join = &join;
+	watched_join_factorized = false;
+	auto factorized = FactorizeAggregate(branch, kinds) && watched_join_factorized;
+	root = plan_root;
+	watched_join = outer_join;
+	watched_join_factorized = outer_factorized;
+	return factorized;
 }
 
 unique_ptr<Expression> FactorizedJoinOptimizer::SubtractSums(unique_ptr<Expression> sums[2],
@@ -305,8 +323,9 @@ bool FactorizedJoinOptimizer::TrySubtractInequality(unique_ptr<LogicalOperator> 
 	auto aggregate_count = aggr.expressions.size();
 	vector<idx_t> sum_counts(aggregate_count, DConstants::INVALID_INDEX);
 	unique_ptr<LogicalOperator> branches[2];
+	optional_ptr<LogicalComparisonJoin> joins[2];
 	for (idx_t b = 0; b < 2; b++) {
-		branches[b] = CreateInequalityBranch(op, b == 1, kinds, sum_counts);
+		branches[b] = CreateInequalityBranch(op, b == 1, kinds, sum_counts, joins[b]);
 		if (!branches[b]) {
 			return false;
 		}
@@ -317,18 +336,12 @@ bool FactorizedJoinOptimizer::TrySubtractInequality(unique_ptr<LogicalOperator> 
 			branch_kinds.push_back(FactorizedAggregateKind::COUNT);
 		}
 	}
-
-	// References created by factorizing a branch only live inside that branch
-	auto plan_root = root;
-	root = &branches[0];
-	auto factorized = FactorizeAggregate(branches[0], branch_kinds);
-	if (factorized) {
-		root = &branches[1];
-		FactorizeAggregate(branches[1], branch_kinds);
-	}
-	root = plan_root;
-	if (!factorized) {
-		return false;
+	// The cost rule measured the expansion of the inequality join, so the rewrite pays only when both branches
+	// factorize that join; otherwise the original plan, which enumerates it once, is kept
+	for (idx_t b = 0; b < 2; b++) {
+		if (!FactorizeInequalityBranch(branches[b], branch_kinds, *joins[b])) {
+			return false;
+		}
 	}
 
 	vector<ColumnBinding> bindings[2];
