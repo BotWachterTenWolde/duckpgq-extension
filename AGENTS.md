@@ -122,6 +122,8 @@ what the syntax decides; anything that needs the catalog or the graph is checked
   once and zero times (`PGQExpandZeroOrOneEdges`, after the label disjunctions) and binds the variable of a `{0,0}`
   edge to nulls (`PGQBindZeroLengthEdges`). `ANY CHEAPEST` with its `COST` and `path_cost(p)` are translated in
   `match_cheapest_path.cpp` (`PGQMatchFunction::CheapestPathCost`, over the weighted CSR of `GetPathFindingCSR`).
+  The path modes `TRAIL`, `SIMPLE` and `ACYCLIC` are applied in `match_path_modes.cpp` (`PGQApplyPathMode`, which
+  enumerates the paths of a quantified edge in a recursive CTE).
 - Algorithm front ends: `pagerank.cpp`, `weakly_connected_component.cpp`, `strongly_connected_component.cpp`,
   `local_clustering_coefficient.cpp`, `graph_coloring.cpp`, `label_propagation.cpp`, `k_hop_neighborhood.cpp`,
   `astar.cpp`, `k_core.cpp`, and `single_source_cheapest_path.cpp` (`SingleSourceCheapestPathFunction`, one class for `dijkstra`,

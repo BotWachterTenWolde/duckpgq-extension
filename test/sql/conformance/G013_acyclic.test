@@ -1,0 +1,192 @@
+# name: test/sql/conformance/G013_acyclic.test
+# description: 10.5 <path pattern prefix>, path mode ACYCLIC: a path qualifies when no vertex occurs in it twice (G013)
+# group: [conformance]
+
+require duckpgq
+
+statement ok
+SET active_grammar_extensions = ['duckpgq'];
+
+# 1 reaches 4 through 2 and through 3, and 4 -> 5 -> 1 closes two cycles of length 4.
+statement ok
+CREATE TABLE person(id INT PRIMARY KEY, name VARCHAR);
+
+statement ok
+INSERT INTO person VALUES (1, 'Ann'), (2, 'Bob'), (3, 'Cy'), (4, 'Di'), (5, 'Ed');
+
+statement ok
+CREATE TABLE knows(src INT, dst INT, since INT);
+
+statement ok
+INSERT INTO knows VALUES (1, 2, 2019), (1, 3, 2020), (2, 4, 2021), (3, 4, 2018), (4, 5, 2022), (5, 1, 2023);
+
+statement ok
+CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id) LABEL Knows);
+
+# A self-loop at 1, two parallel edges from 1 to 2, and 2 -> 3. Edge ids are the rowids 0 to 3.
+statement ok
+CREATE TABLE node(id INT PRIMARY KEY);
+
+statement ok
+INSERT INTO node VALUES (1), (2), (3);
+
+statement ok
+CREATE TABLE link(src INT, dst INT);
+
+statement ok
+INSERT INTO link VALUES (1, 1), (1, 2), (1, 2), (2, 3);
+
+statement ok
+CREATE PROPERTY GRAPH h VERTEX TABLES (node LABEL Node)
+EDGE TABLES (link SOURCE KEY (src) REFERENCES node (id) DESTINATION KEY (dst) REFERENCES node (id) LABEL Link);
+
+# One row per acyclic path: 2 and 3 at length 1, 4 and 5 twice, once through 2 and once through 3.
+query III rowsort
+FROM GRAPH_TABLE (g MATCH p = ACYCLIC (a:Person WHERE a.id = 1)-[k:Knows]->+(b:Person)
+  COLUMNS (b.id AS b, path_length(p) AS len, edges(p) AS es));
+----
+2	1	[0]
+3	1	[1]
+4	2	[0, 2]
+4	2	[1, 3]
+5	3	[0, 2, 4]
+5	3	[1, 3, 4]
+
+# Back at 1 the first vertex would occur twice.
+query I
+SELECT count(*) FROM GRAPH_TABLE (g MATCH ACYCLIC (a:Person WHERE a.id = 1)-[k:Knows]->+(b:Person WHERE b.id = 1) COLUMNS (b.id));
+----
+0
+
+# The path of length 0 has its one vertex once.
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = ACYCLIC (a:Person WHERE a.id = 1)-[k:Knows]->{0,2}(b:Person) COLUMNS (b.id AS b, path_length(p) AS len));
+----
+1	0
+2	1
+3	1
+4	2
+4	2
+
+# A self-loop repeats its vertex; the parallel edges make two paths each.
+query II rowsort
+FROM GRAPH_TABLE (h MATCH p = ACYCLIC (a:Node WHERE a.id = 1)-[l:Link]->+(b:Node) COLUMNS (b.id AS b, edges(p) AS es));
+----
+2	[1]
+2	[2]
+3	[1, 3]
+3	[2, 3]
+
+# Undirected, the way back to a neighbour's neighbour may not lead to a vertex already visited.
+query I
+SELECT count(*) FROM GRAPH_TABLE (g MATCH ACYCLIC (a:Person WHERE a.id = 1)-[k:Knows]-{2,2}(b:Person WHERE b.id = 1) COLUMNS (b.id));
+----
+0
+
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = ACYCLIC (a:Person WHERE a.id = 1)-[k:Knows]-{3,3}(b:Person) COLUMNS (b.id AS b, vertices(p) AS vs));
+----
+2	[0, 2, 3, 1]
+2	[0, 4, 3, 1]
+3	[0, 1, 3, 2]
+3	[0, 4, 3, 2]
+5	[0, 1, 3, 4]
+5	[0, 2, 3, 4]
+
+# Every undirected path of length 4 from 1 would have to visit all five vertices, and none can.
+query I
+SELECT count(*) FROM GRAPH_TABLE (g MATCH ACYCLIC (a:Person WHERE a.id = 1)-[k:Knows]-{4,4}(b:Person) COLUMNS (b.id));
+----
+0
+
+# Without a WHERE on a the paths start at every vertex. Those of up to 4 edges that end at 5 come from 4, from 2 and 3
+# through 4, and from 1 through 2 or 3; the cycles from 5 back to 5 repeat a vertex.
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = ACYCLIC (a:Person)-[k:Knows]->{1,4}(b:Person WHERE b.id = 5)
+  COLUMNS (a.id AS a, path_length(p) AS len));
+----
+1	3
+1	3
+2	2
+3	2
+4	1
+
+# Left-pointing, the paths follow the edges out of 5 backwards to a.
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = ACYCLIC (a:Person)<-[k:Knows]-{1,4}(b:Person WHERE b.id = 5)
+  COLUMNS (a.id AS a, path_length(p) AS len));
+----
+1	1
+2	2
+3	2
+4	3
+4	3
+
+# A WHERE on a that needs b stays in the main query. Of the paths into 1 (from 5, 4, 2 and 3) it keeps those from 2 and
+# 3.
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = ACYCLIC (a:Person WHERE a.id < b.id + 3)-[k:Knows]->{1,4}(b:Person WHERE b.id = 1)
+  COLUMNS (a.id AS a, path_length(p) AS len));
+----
+2	3
+3	3
+
+# Without a quantifier the mode is a condition on the vertices of the match.
+query II rowsort
+FROM GRAPH_TABLE (h MATCH ACYCLIC (a:Node)-[x:Link]->(b:Node) COLUMNS (a.id AS a, b.id AS b));
+----
+1	2
+1	2
+2	3
+
+query I
+SELECT count(*) FROM GRAPH_TABLE (h MATCH ACYCLIC (a:Node)-[x:Link]->(a:Node) COLUMNS (a.id));
+----
+0
+
+query III rowsort
+FROM GRAPH_TABLE (g MATCH ACYCLIC (a:Person WHERE a.id = 4)-[x:Knows]->(b:Person)-[y:Knows]->(c:Person)-[z:Knows]->(d:Person)
+  COLUMNS (b.id AS b, c.id AS c, d.id AS d));
+----
+5	1	2
+5	1	3
+
+# ANY SHORTEST ACYCLIC is the shortest among the acyclic paths; there is none from 1 back to 1.
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST ACYCLIC (a:Person WHERE a.id = 1)-[k:Knows]->+(b:Person) COLUMNS (b.id AS b, path_length(p) AS len));
+----
+2	1
+3	1
+4	2
+5	3
+
+query I
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST ACYCLIC (a:Person WHERE a.id = 1)-[k:Knows]->+(b:Person WHERE b.id = 5) COLUMNS (path_length(p) AS len));
+----
+3
+
+query I
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST ACYCLIC (a:Person WHERE a.id = 1)-[k:Knows]->*(b:Person WHERE b.id = 1) COLUMNS (path_length(p) AS len));
+----
+0
+
+# Without a path variable ANY SHORTEST ACYCLIC still leaves out the cycle.
+query I rowsort
+FROM GRAPH_TABLE (g MATCH ANY SHORTEST ACYCLIC (a:Person WHERE a.id = 1)-[k:Knows]->+(b:Person) COLUMNS (b.id));
+----
+2
+3
+4
+5
+
+# With a lower bound of 2 the shortest walks from 1 to 1 and 2 use the self-loop; only 3 has an acyclic path.
+query II rowsort
+FROM GRAPH_TABLE (h MATCH p = ANY SHORTEST ACYCLIC (a:Node WHERE a.id = 1)-[l:Link]->{2,}(b:Node) COLUMNS (b.id AS b, path_length(p) AS len));
+----
+3	2
+
+statement error
+FROM GRAPH_TABLE (g MATCH ACYCLIC (a:Person)-[k:Knows]->+(b:Person)-[e:Knows]->(c:Person) COLUMNS (c.id));
+----
+Not implemented Error: The path mode ACYCLIC is not supported yet on a path pattern with a quantified edge and further edges.

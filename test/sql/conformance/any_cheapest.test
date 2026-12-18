@@ -108,6 +108,12 @@ FROM GRAPH_TABLE (h MATCH p = ANY CHEAPEST (a:Person)-[k:NoCost COST k.w]->*(b:P
 3	3	0
 4	4	0
 
+# The search finds the cheapest walk; a path mode that excludes repeated elements is not supported with it.
+statement error
+FROM GRAPH_TABLE (g MATCH p = ANY CHEAPEST TRAIL (a:Person)-[k:Knows COST k.weight]->*(b:Person) COLUMNS (a.id));
+----
+Not implemented Error: The path mode TRAIL is not supported under ANY CHEAPEST yet.
+
 # A COST belongs to ANY CHEAPEST, and ANY CHEAPEST needs one.
 statement error
 FROM GRAPH_TABLE (g MATCH (a:Person)-[k:Knows COST k.weight]->*(b:Person) COLUMNS (a.id));

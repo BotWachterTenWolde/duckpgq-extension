@@ -1,0 +1,174 @@
+# name: test/sql/conformance/G012_simple.test
+# description: 10.5 <path pattern prefix>, path mode SIMPLE: a path qualifies when no vertex occurs in it twice, except that the last vertex may be the first (G012)
+# group: [conformance]
+
+require duckpgq
+
+statement ok
+SET active_grammar_extensions = ['duckpgq'];
+
+# 1 reaches 4 through 2 and through 3, and 4 -> 5 -> 1 closes two cycles of length 4.
+statement ok
+CREATE TABLE person(id INT PRIMARY KEY, name VARCHAR);
+
+statement ok
+INSERT INTO person VALUES (1, 'Ann'), (2, 'Bob'), (3, 'Cy'), (4, 'Di'), (5, 'Ed');
+
+statement ok
+CREATE TABLE knows(src INT, dst INT, since INT);
+
+statement ok
+INSERT INTO knows VALUES (1, 2, 2019), (1, 3, 2020), (2, 4, 2021), (3, 4, 2018), (4, 5, 2022), (5, 1, 2023);
+
+statement ok
+CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id) LABEL Knows);
+
+# A self-loop at 1, two parallel edges from 1 to 2, and 2 -> 3. Edge ids are the rowids 0 to 3.
+statement ok
+CREATE TABLE node(id INT PRIMARY KEY);
+
+statement ok
+INSERT INTO node VALUES (1), (2), (3);
+
+statement ok
+CREATE TABLE link(src INT, dst INT);
+
+statement ok
+INSERT INTO link VALUES (1, 1), (1, 2), (1, 2), (2, 3);
+
+statement ok
+CREATE PROPERTY GRAPH h VERTEX TABLES (node LABEL Node)
+EDGE TABLES (link SOURCE KEY (src) REFERENCES node (id) DESTINATION KEY (dst) REFERENCES node (id) LABEL Link);
+
+# A cycle back to the first vertex is a simple path.
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = SIMPLE (a:Person WHERE a.id = 1)-[k:Knows]->+(b:Person WHERE b.id = 1)
+  COLUMNS (path_length(p) AS len, vertices(p) AS vs));
+----
+4	[0, 1, 3, 4, 0]
+4	[0, 2, 3, 4, 0]
+
+# A simple path ends when it returns to its first vertex: the six paths to 2, 3, 4 and 5 and the two cycles.
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = SIMPLE (a:Person WHERE a.id = 1)-[k:Knows]->+(b:Person) COLUMNS (b.id AS b, path_length(p) AS len));
+----
+1	4
+1	4
+2	1
+3	1
+4	2
+4	2
+5	3
+5	3
+
+# A lower bound of 0 admits the path that is only the first vertex.
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = SIMPLE (a:Person WHERE a.id = 1)-[k:Knows]->{0,2}(b:Person) COLUMNS (b.id AS b, path_length(p) AS len));
+----
+1	0
+2	1
+3	1
+4	2
+4	2
+
+# The self-loop returns to the first vertex at once, so no simple path goes on after it; each parallel edge makes a path
+# of its own.
+query III rowsort
+FROM GRAPH_TABLE (h MATCH p = SIMPLE (a:Node WHERE a.id = 1)-[l:Link]->+(b:Node) COLUMNS (b.id AS b, path_length(p) AS len, edges(p) AS es));
+----
+1	1	[0]
+2	1	[1]
+2	1	[2]
+3	2	[1, 3]
+3	2	[2, 3]
+
+# Undirected, going to a neighbour and back over the same edge repeats only the first vertex as the last one: a simple
+# path, though not a trail (G011_trail.test).
+query I rowsort
+FROM GRAPH_TABLE (g MATCH p = SIMPLE (a:Person WHERE a.id = 1)-[k:Knows]-{2,2}(b:Person WHERE b.id = 1) COLUMNS (vertices(p)));
+----
+[0, 1, 0]
+[0, 2, 0]
+[0, 4, 0]
+
+# Without a WHERE on a the paths start at every vertex. Those of up to 4 edges that end at 5 come from 4, from 2 and 3
+# through 4, from 1 through 2 or 3, and from 5 around either cycle, which may end where it started.
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = SIMPLE (a:Person)-[k:Knows]->{1,4}(b:Person WHERE b.id = 5)
+  COLUMNS (a.id AS a, path_length(p) AS len));
+----
+1	3
+1	3
+2	2
+3	2
+4	1
+5	4
+5	4
+
+# A WHERE on a that needs b stays in the main query. Here it keeps the cycles: every vertex lies on one of the two
+# cycles of length 4, and 1, 4 and 5 on both.
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = SIMPLE (a:Person WHERE a.id = b.id)-[k:Knows]->{1,4}(b:Person)
+  COLUMNS (a.id AS a, path_length(p) AS len));
+----
+1	4
+1	4
+2	4
+3	4
+4	4
+4	4
+5	4
+5	4
+
+# Without a quantifier the mode is a condition on the vertices of the match; only the first and the last may coincide.
+query I rowsort
+FROM GRAPH_TABLE (g MATCH SIMPLE (a:Person WHERE a.id = 1)-[x:Knows]-(b:Person)-[y:Knows]-(c:Person WHERE c.id = 1) COLUMNS (b.id));
+----
+2
+3
+5
+
+query II rowsort
+FROM GRAPH_TABLE (h MATCH SIMPLE (a:Node WHERE a.id = 1)-[x:Link]->(b:Node)-[y:Link]->(c:Node) COLUMNS (b.id AS b, c.id AS c));
+----
+2	3
+2	3
+
+query I
+SELECT count(*) FROM GRAPH_TABLE (h MATCH SIMPLE (a:Node)-[x:Link]->(a:Node) COLUMNS (a.id));
+----
+1
+
+# ANY SHORTEST SIMPLE is the shortest among the simple paths. Directed, the shortest walk from 1 back to 1 is a cycle.
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST SIMPLE (a:Person WHERE a.id = 1)-[k:Knows]->+(b:Person) COLUMNS (b.id AS b, path_length(p) AS len));
+----
+1	4
+2	1
+3	1
+4	2
+5	3
+
+query I
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST SIMPLE (a:Person WHERE a.id = 1)-[k:Knows]-+(b:Person WHERE b.id = 1) COLUMNS (path_length(p) AS len));
+----
+2
+
+# With a lower bound of 2 the shortest walks from 1 go through the self-loop, which no simple path can.
+query II rowsort
+FROM GRAPH_TABLE (h MATCH p = ANY SHORTEST (a:Node WHERE a.id = 1)-[l:Link]->{2,}(b:Node) COLUMNS (b.id AS b, path_length(p) AS len));
+----
+1	2
+2	2
+3	2
+
+query II rowsort
+FROM GRAPH_TABLE (h MATCH p = ANY SHORTEST SIMPLE (a:Node WHERE a.id = 1)-[l:Link]->{2,}(b:Node) COLUMNS (b.id AS b, path_length(p) AS len));
+----
+3	2
+
+statement error
+FROM GRAPH_TABLE (g MATCH SIMPLE (a:Person)-[k:Knows]->(b:Person)-[e:Knows]->{1,3}(c:Person) COLUMNS (c.id));
+----
+Not implemented Error: The path mode SIMPLE is not supported yet on a path pattern with a quantified edge and further edges.

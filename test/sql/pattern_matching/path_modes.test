@@ -1,5 +1,5 @@
 # name: test/sql/pattern_matching/path_modes.test
-# description: Testing the path modes, most have not been implemented yet
+# description: Testing the path modes under search prefixes
 # group: [pattern_matching]
 
 #statement ok
@@ -76,25 +76,33 @@ FROM GRAPH_TABLE (pg
 ----
 Not implemented Error: ALL SHORTEST has not been implemented yet.
 
-statement error
+# With a lower bound of 0 the shortest walk satisfies every path mode, see test/sql/conformance/G011_trail.test to
+# G013_acyclic.test.
+query II rowsort
 FROM GRAPH_TABLE (pg
     MATCH
     p = ANY SHORTEST TRAIL (a:Person)-[k:knows]-> *(b:Person)
     WHERE a.name = 'Daniel'
-    COLUMNS (p, a.name as name, b.name as school)
+    COLUMNS (b.name as name, path_length(p) as len)
     ) study;
 ----
-Not implemented Error: Path modes other than WALK have not been implemented yet.
+Daniel	0
+Gabor	1
+Peter	1
+Tavneet	1
 
-statement error
+query II rowsort
 FROM GRAPH_TABLE (pg
     MATCH
     p = ANY SHORTEST ACYCLIC (a:Person)-[k:knows]-> *(b:Person)
     WHERE a.name = 'Daniel'
-    COLUMNS (p, a.name as name, b.name as school)
+    COLUMNS (b.name as name, path_length(p) as len)
     ) study;
 ----
-Not implemented Error: Path modes other than WALK have not been implemented yet.
+Daniel	0
+Gabor	1
+Peter	1
+Tavneet	1
 
 ## https://github.com/cwida/duckpgq-extension/issues/46
 ##statement error
@@ -108,15 +116,18 @@ Not implemented Error: Path modes other than WALK have not been implemented yet.
 ##Not implemented Error: TopK has not been implemented yet.
 
 
-statement error
+query II rowsort
 FROM GRAPH_TABLE (pg
     MATCH
     p = ANY SHORTEST SIMPLE (a:Person)-[k:knows]-> *(b:Person)
     WHERE a.name = 'Daniel'
-    COLUMNS (p, a.name as name, b.name as school)
+    COLUMNS (b.name as name, path_length(p) as len)
     ) study;
 ----
-Not implemented Error: Path modes other than WALK have not been implemented yet.
+Daniel	0
+Gabor	1
+Peter	1
+Tavneet	1
 
 
 
