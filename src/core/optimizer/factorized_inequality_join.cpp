@@ -241,8 +241,7 @@ bool FactorizedJoinOptimizer::CanSubtractInequality(const LogicalAggregate &aggr
 
 unique_ptr<LogicalOperator>
 FactorizedJoinOptimizer::CreateInequalityBranch(unique_ptr<LogicalOperator> &op, bool equal,
-                                                const vector<FactorizedAggregateKind> &kinds,
-                                                vector<idx_t> &sum_counts,
+                                                const vector<FactorizedAggregateKind> &kinds, vector<idx_t> &sum_counts,
                                                 optional_ptr<LogicalComparisonJoin> &join) {
 	unique_ptr<LogicalOperator> branch;
 	LogicalOperatorDeepCopy deep_copy(optimizer.binder, nullptr);

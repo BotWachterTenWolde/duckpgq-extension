@@ -88,8 +88,9 @@ sum also counts its input in both branches and is NULL when the difference of th
 The rewrite applies when exactly one join on the path from the aggregate (through projections,
 filters, inner joins and the preserved side of outer joins) has one `<>` and at least one `=`
 condition, every operator below the aggregate is a table scan, projection, filter, join, cross product,
-union or aggregate without volatile expressions (so that the two copies see the same rows), the first branch
-factorizes, and the estimated output of the join is at least twice the estimated rows of all scans
+union or aggregate without volatile expressions (so that the two copies see the same rows), both branches
+factorize the former inequality join itself (pre-aggregate at least one of its sides; a factorization of
+some other join would leave the expansion unfactorized and the subtree read twice), and the estimated output of the join is at least twice the estimated rows of all scans
 below the aggregate. The last test is the cost rule: the subtraction reads every input twice, so it
 only pays when the join expands. `min`, `max`, floating-point sums, grouped aggregates and a second
 inequality leave the plan as it was.
