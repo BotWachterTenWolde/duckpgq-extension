@@ -18,7 +18,7 @@ typedef enum { NO_ARRAY, ARRAY, INTERMEDIATE } msbfs_modes_t;
 // Rows with a NULL source or destination get no lane and are answered with NULL by the caller, but they are
 // consumed: the returned count is the number of rows scanned, not the number of rows that got a lane. (Counting only
 // lane rows stalled the batch loop forever when the remaining rows were all NULL, and made it rescan rows.)
-static idx_t InitialiseBfs(idx_t curr_batch, idx_t size, const VectorIterator<int64_t> &src_values,
+static idx_t InitialiseBfs(int64_t v_size, idx_t curr_batch, idx_t size, const VectorIterator<int64_t> &src_values,
                            const VectorIterator<int64_t> &dst_values, vector<std::bitset<LANE_LIMIT>> &seen,
                            vector<std::bitset<LANE_LIMIT>> &visit, vector<std::bitset<LANE_LIMIT>> &visit_next,
                            unordered_map<int64_t, pair<int16_t, vector<idx_t>>> &lane_map) {
@@ -30,6 +30,8 @@ static idx_t InitialiseBfs(idx_t curr_batch, idx_t size, const VectorIterator<in
 			continue;
 		}
 		auto src_entry = src.GetValue();
+		CheckLaneVertex(src_entry, v_size, "reachability");
+		CheckLaneVertex(dst_values[i].GetValue(), v_size, "reachability");
 		auto entry = lane_map.find(src_entry);
 		if (entry == lane_map.end()) {
 			lane_map[src_entry].first = lanes;
@@ -160,6 +162,7 @@ static void ReachabilityFunction(DataChunk &args, ExpressionState &state, Vector
 	auto duckpgq_state = GetDuckPGQState(info.context);
 
 	auto &csr = duckpgq_state->GetCompleteCSR(info.csr_id, "reachability");
+	CheckLaneVertexCount(csr, info.csr_id, input_size, "reachability");
 	auto v = csr.Offsets();
 
 	// NULL source or destination: the answer is NULL (these rows get no lane in InitialiseBfs)
@@ -181,7 +184,7 @@ static void ReachabilityFunction(DataChunk &args, ExpressionState &state, Vector
 		//! mapping of src_value ->  (bfs_num/lane, vector of indices in src_data)
 		unordered_map<int64_t, pair<int16_t, vector<idx_t>>> lane_map;
 		auto curr_batch_size =
-		    InitialiseBfs(result_size, args.size(), src_values, target_values, seen, visit, visit_next, lane_map);
+		    InitialiseBfs(input_size, result_size, args.size(), src_values, target_values, seen, visit, visit_next, lane_map);
 		int mode = 0;
 		bool exit_early = false;
 		while (!exit_early) {
