@@ -52,17 +52,6 @@ EXECUTE below_x(5);
 ----
 95742
 
-statement ok
-SET duckpgq_factorized_joins = false;
-
-query I
-EXECUTE below_x(3);
-----
-57485
-
-statement ok
-SET duckpgq_factorized_joins = true;
-
 # A sum whose remaining rows all have a NULL input is NULL, although the rows with a = c have values
 statement ok
 CREATE TABLE one AS SELECT 1 AS a, range % 50 AS b FROM range(3000);
@@ -79,6 +68,78 @@ query III
 SELECT sum(y), count(y), count(*) FROM one JOIN only_equal ON one.b = only_equal.b AND one.a <> only_equal.c;
 ----
 NULL	0	112500
+
+# The preserved side of an outer join emits each of its rows at least once, independently of the other rows
+statement ok
+CREATE TABLE h AS SELECT range AS k FROM range(8);
+
+query II
+EXPLAIN SELECT count(*), sum(x) FROM (SELECT e.x, f.c FROM e JOIN f ON e.b = f.b AND e.a <> f.c) j LEFT JOIN h ON j.c = h.k;
+----
+physical_plan	<REGEX>:.*Cross Product.*
+
+query II
+SELECT count(*), sum(x) FROM (SELECT e.x, f.c FROM e JOIN f ON e.b = f.b AND e.a <> f.c) j LEFT JOIN h ON j.c = h.k;
+----
+135349	400960
+
+# On the nullable side, a row of h counts once whether it has no match or one, so the count is not linear in the join
+query II
+EXPLAIN SELECT count(*) FROM h LEFT JOIN (SELECT e.x, f.c FROM e JOIN f ON e.b = f.b AND e.a <> f.c) j ON j.c = h.k;
+----
+physical_plan	<!REGEX>:.*Cross Product.*
+
+query I
+SELECT count(*) FROM h LEFT JOIN (SELECT e.x, f.c FROM e JOIN f ON e.b = f.b AND e.a <> f.c) j ON j.c = h.k;
+----
+98460
+
+# The same results with the optimizer switched off
+statement ok
+SET duckpgq_factorized_joins = false;
+
+query I
+SELECT count(*) FROM e JOIN f ON e.b = f.b AND e.a <> f.c;
+----
+135349
+
+query IIII
+SELECT count(x), count(y), sum(x), sum(y) FROM e JOIN f ON e.b = f.b AND e.a <> f.c;
+----
+133841	108365	400960	108310
+
+query I
+SELECT count(*) FROM e JOIN f ON e.b = f.b AND e.a <> f.c JOIN e e2 ON e2.b = f.c;
+----
+8120940
+
+query I
+EXECUTE below_x(3);
+----
+57485
+
+query I
+EXECUTE below_x(5);
+----
+95742
+
+query III
+SELECT sum(y), count(y), count(*) FROM one JOIN only_equal ON one.b = only_equal.b AND one.a <> only_equal.c;
+----
+NULL	0	112500
+
+query II
+SELECT count(*), sum(x) FROM (SELECT e.x, f.c FROM e JOIN f ON e.b = f.b AND e.a <> f.c) j LEFT JOIN h ON j.c = h.k;
+----
+135349	400960
+
+query I
+SELECT count(*) FROM h LEFT JOIN (SELECT e.x, f.c FROM e JOIN f ON e.b = f.b AND e.a <> f.c) j ON j.c = h.k;
+----
+98460
+
+statement ok
+SET duckpgq_factorized_joins = true;
 
 # min and max cannot be subtracted
 query II
