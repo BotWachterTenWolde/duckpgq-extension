@@ -223,6 +223,9 @@ bool FactorizedJoinOptimizer::TryFactorizeAggregate(unique_ptr<LogicalOperator> 
 	if (!GetAggregateKinds(op->Cast<LogicalAggregate>(), kinds)) {
 		return false;
 	}
+	if (TrySubtractInequality(op, kinds)) {
+		return true;
+	}
 	FactorizeAggregate(op, kinds);
 	return true;
 }
