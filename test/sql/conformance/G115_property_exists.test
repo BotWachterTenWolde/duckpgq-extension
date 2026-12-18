@@ -45,6 +45,13 @@ FROM GRAPH_TABLE (pg MATCH (x:Person|Company) COLUMNS (x.id, PROPERTY_EXISTS(x, 
 2	false	true
 10	true	false
 
+# A COLUMNS entry without AS is named as written, also when the predicate is part of a larger expression.
+query TT
+SELECT "property_exists(x, age)", "(NOT property_exists(x, age))" FROM GRAPH_TABLE (pg MATCH (x:Person) COLUMNS (PROPERTY_EXISTS(x, age), NOT PROPERTY_EXISTS(x, age))) ORDER BY 1;
+----
+true	false
+true	false
+
 # An edge without properties.
 query T
 FROM GRAPH_TABLE (pg MATCH (p:Person)-[w:worksAt]->(c:Company) COLUMNS (PROPERTY_EXISTS(w, personId) AS has_person));

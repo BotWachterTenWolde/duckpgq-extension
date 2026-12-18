@@ -173,8 +173,8 @@ bool PGQRewriteElementPredicate(unique_ptr<ParsedExpression> &expression, const 
 	} else {
 		return false;
 	}
-	// Named as written, so that a COLUMNS entry without AS is not named after the translation.
-	auto alias = expression->HasAlias() ? expression->GetAlias() : Identifier(expression->ToString());
+	// The grammar names the call as written, which is the name of a COLUMNS entry without AS.
+	auto alias = expression->GetAlias();
 	expression = DuckPGQSQL::ParseExpression(condition, "DuckPGQ MATCH element predicate");
 	expression->SetAlias(alias);
 	return true;

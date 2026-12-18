@@ -63,6 +63,13 @@ FROM GRAPH_TABLE (pg MATCH (a:Person)-[k:knows]->(b:Person) COLUMNS (a.name, a I
 Daniel	true	false	true
 Tavneet	true	false	true
 
+# A COLUMNS entry without AS is named after the predicate as written, also when it is negated.
+query TT
+SELECT "a IS SOURCE OF k", "b IS NOT DESTINATION OF k" FROM GRAPH_TABLE (pg MATCH (a:Person)-[k:knows]->(b:Person) COLUMNS (a IS SOURCE OF k, b IS NOT DESTINATION OF k));
+----
+true	false
+true	false
+
 # A vertex of a table that is not the source (destination) of the edge's table is not its source (destination).
 query TT
 FROM GRAPH_TABLE (pg MATCH (p:Person)-[w:worksAt]->(c:Company) COLUMNS (c IS SOURCE OF w AS c_source, c IS DESTINATION OF w AS c_destination));

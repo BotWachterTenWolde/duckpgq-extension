@@ -19,6 +19,12 @@ CREATE PROPERTY GRAPH pg
 VERTEX TABLES (Person)
 EDGE TABLES (knows SOURCE KEY (src) REFERENCES Person (id) DESTINATION KEY (dst) REFERENCES Person (id) LABEL knows);
 
+# A COLUMNS entry without AS is named after the predicate as written.
+query TT
+SELECT DISTINCT "k IS DIRECTED", "k IS NOT DIRECTED" FROM GRAPH_TABLE (pg MATCH (a:Person)-[k:knows]->(b:Person) COLUMNS (k IS DIRECTED, k IS NOT DIRECTED));
+----
+true	false
+
 # DuckPGQ has no undirected edge tables: every edge is directed, also when an undirected pattern matches it.
 query I
 SELECT count(*) FROM GRAPH_TABLE (pg MATCH (a:Person)-[k:knows]-(b:Person) WHERE k IS DIRECTED COLUMNS (a.name));

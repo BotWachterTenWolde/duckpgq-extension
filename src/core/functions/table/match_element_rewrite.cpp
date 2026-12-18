@@ -282,6 +282,16 @@ static void PGQRewriteExpression(unique_ptr<ParsedExpression> &expression, const
 	recurse();
 }
 
+// Rewrites an entry of the COLUMNS clause. Without AS, an entry that the rewrite changes is named as written, not after
+// its translation.
+static void PGQRewriteColumn(unique_ptr<ParsedExpression> &column, const PGQMatchFunctionContext &context) {
+	auto written = column->ToString();
+	PGQRewriteExpression(column, context, true, true, string());
+	if (!column->HasAlias() && column->ToString() != written) {
+		column->SetAlias(Identifier(written));
+	}
+}
+
 // Rewrites the WHERE clauses of the subpaths in [path_list], nested ones included.
 static void PGQRewritePathList(vector<unique_ptr<PathReference>> &path_list, const PGQMatchFunctionContext &context) {
 	for (auto &path_reference : path_list) {
@@ -312,7 +322,7 @@ void PGQRewriteMatchFunctions(ClientContext &context, MatchExpression &match,
 		PGQRewritePathList(path_pattern->path_elements, function_context);
 	}
 	for (auto &column : match.column_list) {
-		PGQRewriteExpression(column, function_context, true, true, string());
+		PGQRewriteColumn(column, function_context);
 	}
 	PGQRewriteExpression(match.where_clause, function_context, false, false, string());
 }
