@@ -54,6 +54,12 @@ SELECT * FROM get_csr_w(99);
 ----
 Invalid Input Error: CSR not found. Is the graph populated?
 
+# Edges need the vertex CSR of their id
+statement error
+SELECT create_csr_edge(99, 2, 1, 1, 0, 1, 0);
+----
+Invalid Input Error: CSR not found. Is the graph populated?
+
 # A CSR whose vertices are built but that no edge reached is a graph without edges, also when a vertex counted an
 # edge that was never inserted (vertex 0 has degree 1 here): no search leaves its source. c.t, the degree that
 # create_csr_vertex returns, is 1 and makes the search depend on the CSR.
@@ -92,3 +98,4 @@ query I
 SELECT shortestpath(42, 2, 1, 1) FROM (SELECT create_csr_vertex(42, 2, 0, 1) AS t) c WHERE c.t IS NOT NULL;
 ----
 [1]
+
