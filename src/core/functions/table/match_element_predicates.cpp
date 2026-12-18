@@ -18,29 +18,14 @@ enum class PGQElementKind : uint8_t { ANY, VERTEX, EDGE };
 // one element.
 const PropertyGraphTable &PGQPredicateOperand(const ParsedExpression &argument, PGQElementKind kind,
                                               const string &predicate, const PGQElementScope &scope, string &variable) {
-	if (argument.GetExpressionClass() != ExpressionClass::COLUMN_REF ||
-	    argument.Cast<ColumnRefExpression>().ColumnNames().size() != 1) {
-		throw BinderException("%s: the operand %s is not an element variable", predicate, argument.ToString());
-	}
-	variable = argument.Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName();
-	auto table = scope.element_tables.find(variable);
-	auto binding = scope.element_bindings.find(variable);
-	if (table == scope.element_tables.end() || binding == scope.element_bindings.end()) {
-		throw BinderException("%s: %s is not an element variable of the MATCH", predicate, variable);
-	}
-	if (!binding->second.singleton && !StringUtil::CIEquals(variable, scope.local_edge)) {
-		throw BinderException("%s: %s is the variable of a quantified edge, which is bound to a list of edges; the "
-		                      "predicate needs a variable bound to one element",
-		                      predicate, variable);
-	}
-	auto is_vertex = table->second->is_vertex_table;
-	if (kind == PGQElementKind::VERTEX && !is_vertex) {
+	auto &table = PGQSingletonElement(argument, scope, predicate, variable);
+	if (kind == PGQElementKind::VERTEX && !table.is_vertex_table) {
 		throw BinderException("%s: %s is an edge variable, a vertex variable is required", predicate, variable);
 	}
-	if (kind == PGQElementKind::EDGE && is_vertex) {
+	if (kind == PGQElementKind::EDGE && table.is_vertex_table) {
 		throw BinderException("%s: %s is a vertex variable, an edge variable is required", predicate, variable);
 	}
-	return *table->second;
+	return table;
 }
 
 // [value] for elements that are bound, NULL when one of [variables] is not bound to an element (the unmatched side

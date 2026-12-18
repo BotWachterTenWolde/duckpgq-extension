@@ -30,7 +30,38 @@ struct PGQMatchFunctionContext {
 	case_insensitive_set_t path_variables;
 	//! The expression MATCHNUM() is replaced with; empty when it is not rewritten in this pass.
 	string matchnum_sql;
+
+	PGQElementScope Scope(const string &local_edge) const {
+		return PGQElementScope {element_tables, element_bindings, pg_table, local_edge};
+	}
 };
+
+bool PGQElementScope::BindsOneElement(const string &variable) const {
+	auto binding = element_bindings.find(variable);
+	if (binding == element_bindings.end()) {
+		return false;
+	}
+	return binding->second.singleton || StringUtil::CIEquals(variable, local_edge);
+}
+
+const PropertyGraphTable &PGQSingletonElement(const ParsedExpression &argument, const PGQElementScope &scope,
+                                              const string &what, string &variable) {
+	if (argument.GetExpressionClass() != ExpressionClass::COLUMN_REF ||
+	    argument.Cast<ColumnRefExpression>().ColumnNames().size() != 1) {
+		throw BinderException("%s: the operand %s is not an element variable", what, argument.ToString());
+	}
+	variable = argument.Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName();
+	auto table = scope.element_tables.find(variable);
+	if (table == scope.element_tables.end() || !scope.element_bindings.count(variable)) {
+		throw BinderException("%s: %s is not an element variable of the MATCH", what, variable);
+	}
+	if (!scope.BindsOneElement(variable)) {
+		throw BinderException("%s: %s is the variable of a quantified edge, which is bound to a list of edges; a "
+		                      "variable bound to one element is required",
+		                      what, variable);
+	}
+	return *table->second;
+}
 
 static void PGQCollectElementBindings(const vector<unique_ptr<PathReference>> &path_list,
                                       PGQMatchFunctionContext &context, bool in_quantifier) {
@@ -129,30 +160,16 @@ PGQPathFunctionCall PGQGetPathFunctionCall(const ParsedExpression &expression,
 }
 
 // Rewrites the call ELEMENT_ID(<element variable>) in [expression]; see PGQRewriteExpression for the flags.
-static void PGQRewriteElementId(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
-                                bool column, bool top_level, const string &local_edge) {
-	auto &arguments = expression->Cast<FunctionExpression>().GetArgumentsMutable();
-	if (arguments.size() != 1 ||
-	    arguments[0].GetExpressionMutable()->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+static void PGQRewriteElementId(unique_ptr<ParsedExpression> &expression, const PGQElementScope &scope,
+                                bool top_level) {
+	auto &arguments = expression->Cast<FunctionExpression>().GetArguments();
+	if (arguments.size() != 1) {
 		throw BinderException("element_id takes one argument, an element variable or a path variable");
 	}
-	auto &variable_ref = arguments[0].GetExpressionMutable()->Cast<ColumnRefExpression>();
-	if (variable_ref.ColumnNames().size() != 1) {
-		throw BinderException("element_id takes one argument, an element variable or a path variable");
-	}
-	auto variable = variable_ref.ColumnNames()[0].GetIdentifierName();
-	auto table = context.element_tables.find(variable);
-	auto binding = context.element_bindings.find(variable);
-	if (table == context.element_tables.end() || binding == context.element_bindings.end()) {
-		throw BinderException("element_id(%s): %s is neither an element variable nor a path variable of the MATCH",
-		                      variable, variable);
-	}
-	if (!binding->second.singleton && !StringUtil::CIEquals(variable, local_edge)) {
-		throw BinderException("element_id(%s): %s is the variable of a quantified edge, which is bound to a list "
-		                      "of edges; element_id needs a variable bound to one element",
-		                      variable, variable);
-	}
-	PGQReplaceMatchFunction(expression, PGQElementIdExpression(variable, *table->second), top_level,
+	auto &argument = arguments[0].GetExpression();
+	string variable;
+	auto &table = PGQSingletonElement(argument, scope, "element_id(" + argument.ToString() + ")", variable);
+	PGQReplaceMatchFunction(expression, PGQElementIdExpression(variable, table), top_level,
 	                        "element_id(" + variable + ")");
 }
 
@@ -184,15 +201,11 @@ static void PGQRewriteElementReference(unique_ptr<ParsedExpression> &expression,
 	}
 	auto variable = column_names[0].GetIdentifierName();
 	auto element_struct = context.element_struct_sql.find(variable);
-	auto binding = context.element_bindings.find(variable);
-	if (element_struct == context.element_struct_sql.end() || binding == context.element_bindings.end()) {
+	if (element_struct == context.element_struct_sql.end() || !context.Scope(local_edge).BindsOneElement(variable)) {
 		return;
 	}
 	// A path variable of the same name takes precedence, as in p = ... (p:Person) ... vertices(p).
 	if (context.path_variables.count(variable)) {
-		return;
-	}
-	if (!binding->second.singleton && !StringUtil::CIEquals(variable, local_edge)) {
 		return;
 	}
 	PGQReplaceMatchFunction(expression,
@@ -258,11 +271,11 @@ static void PGQRewriteExpression(unique_ptr<ParsedExpression> &expression, const
 		PGQRewriteMatchnum(expression, context, column, top_level);
 		return;
 	}
+	auto scope = context.Scope(local_edge);
 	if (function_name == "element_id") {
-		PGQRewriteElementId(expression, context, column, top_level, local_edge);
+		PGQRewriteElementId(expression, scope, top_level);
 		return;
 	}
-	PGQElementScope scope {context.element_tables, context.element_bindings, context.pg_table, local_edge};
 	if (PGQRewriteElementPredicate(expression, scope)) {
 		return;
 	}

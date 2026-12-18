@@ -15,16 +15,6 @@
 
 namespace duckdb {
 
-//! The element variables an expression of one MATCH can name.
-struct PGQElementScope {
-	//! Element variable -> its element table
-	const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &element_tables;
-	const case_insensitive_map_t<PGQElementBinding> &element_bindings;
-	const CreatePropertyGraphInfo &pg_table;
-	//! Inside the WHERE of a quantified edge, that edge's variable, which there denotes one edge; empty elsewhere
-	const string &local_edge;
-};
-
 //! Whether expression is a call PROPERTY_EXISTS(x, name).
 bool PGQIsPropertyExists(const ParsedExpression &expression);
 

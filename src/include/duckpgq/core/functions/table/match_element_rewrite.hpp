@@ -23,6 +23,25 @@ struct PGQElementBinding {
 	bool singleton = true;
 };
 
+//! The element variables an expression of one MATCH can name.
+struct PGQElementScope {
+	//! Element variable -> its element table
+	const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &element_tables;
+	const case_insensitive_map_t<PGQElementBinding> &element_bindings;
+	const CreatePropertyGraphInfo &pg_table;
+	//! Inside the WHERE of a quantified edge, that edge's variable, which there denotes one edge; empty elsewhere
+	const string &local_edge;
+
+	//! Whether variable is an element variable of the MATCH that denotes one element here: not a group variable, or
+	//! the edge of the quantified WHERE it is used in.
+	bool BindsOneElement(const string &variable) const;
+};
+
+//! The element table of the element variable that argument names, which must denote one element in scope; its name is
+//! stored in variable. Throws a BinderException that starts with what (the function or predicate) otherwise.
+const PropertyGraphTable &PGQSingletonElement(const ParsedExpression &argument, const PGQElementScope &scope,
+                                              const string &what, string &variable);
+
 //! A call of a path function (path_length, vertices, edges, element_id or path_cost) whose one argument is a path
 //! variable.
 struct PGQPathFunctionCall {
