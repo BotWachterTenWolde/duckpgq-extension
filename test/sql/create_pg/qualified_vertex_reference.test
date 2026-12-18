@@ -78,6 +78,26 @@ CREATE PROPERTY GRAPH g VERTEX TABLES (p)
 ----
 not found in the property graph g.
 
+# The same table listed twice under different aliases makes a qualified reference to it ambiguous.
+statement error
+CREATE PROPERTY GRAPH g VERTEX TABLES (p AS a LABEL x, main.p AS b LABEL y)
+  EDGE TABLES (k SOURCE KEY (src) REFERENCES memory.main.p (id) DESTINATION KEY (dst) REFERENCES a (id));
+----
+is ambiguous in property graph g; the table is listed more than once; reference it by its alias
+
+# The alias picks one of them.
+statement ok
+CREATE PROPERTY GRAPH g VERTEX TABLES (p AS a LABEL x, main.p AS b LABEL y)
+  EDGE TABLES (k SOURCE KEY (src) REFERENCES b (id) DESTINATION KEY (dst) REFERENCES a (id));
+
+query II
+FROM GRAPH_TABLE (g MATCH (v:y)-[e:k]->(w:x) COLUMNS (v.id AS v_id, w.id AS w_id));
+----
+1	2
+
+statement ok
+DROP PROPERTY GRAPH g;
+
 # With two vertex tables named p, a qualified reference picks the one it names.
 statement ok
 CREATE PROPERTY GRAPH g VERTEX TABLES (p, s.p LABEL sp)

@@ -78,9 +78,12 @@ void CreatePropertyGraphFunction::ResolveVertexReference(ClientContext &context,
 	if (!vertex_table) {
 		auto matches = MatchElementTables(context, info.vertex_tables, catalog, schema, reference);
 		if (matches.size() > 1) {
-			throw BinderException(
-			    "Vertex table name %s is ambiguous in property graph %s; qualify it with its schema or catalog",
-			    reference, info.property_graph_name);
+			// A qualified name names one table, so it is ambiguous only when that table is listed more than once.
+			auto hint = catalog.empty() && schema.empty()
+			                ? "qualify it with its schema or catalog"
+			                : "the table is listed more than once; reference it by its alias";
+			throw BinderException("Vertex table name %s is ambiguous in property graph %s; %s", reference,
+			                      info.property_graph_name, hint);
 		}
 		if (matches.empty()) {
 			auto full_name = (catalog.empty() ? "" : catalog.GetIdentifierName() + ".") +
@@ -341,9 +344,11 @@ void CreatePropertyGraphFunction::ValidateTables(ClientContext &context, CreateP
 	}
 
 	for (auto &edge_table : edge_tables) {
+		optional_ptr<TableCatalogEntry> table;
+		// Only the binding of the edge table itself is covered: its errors are reported as a missing catalog or a view.
 		try {
 			BindPropertyGraphTable(context, edge_table);
-			auto table = GetPropertyGraphTableEntry(context, *edge_table);
+			table = GetPropertyGraphTableEntry(context, *edge_table);
 			if (!table) {
 				throw Exception(ExceptionType::INVALID,
 				                "Table with name " + edge_table->table_name + " does not exist");
@@ -352,16 +357,9 @@ void CreatePropertyGraphFunction::ValidateTables(ClientContext &context, CreateP
 			CheckPropertyGraphTableLabels(edge_table, table);
 			BindPropertyGraphReference(context, edge_table->source_catalog, edge_table->source_schema);
 			BindPropertyGraphReference(context, edge_table->destination_catalog, edge_table->destination_schema);
-			// The transform links only references written with the qualifiers of their vertex table.
-			ResolveVertexReference(context, info, edge_table->source_pg_table, edge_table->source_catalog,
-			                       edge_table->source_schema, edge_table->source_reference);
-			ResolveVertexReference(context, info, edge_table->destination_pg_table, edge_table->destination_catalog,
-			                       edge_table->destination_schema, edge_table->destination_reference);
-
-			ValidateEdgeKeys(context, edge_table, table, v_table_names);
 		} catch (CatalogException &e) {
-			auto table = GetPropertyGraphView(context, edge_table);
-			if (table) {
+			auto view = GetPropertyGraphView(context, edge_table);
+			if (view) {
 				throw Exception(ExceptionType::INVALID, "Found a view with name " + edge_table->table_name +
 				                                            ". Creating property graph tables over views is "
 				                                            "currently not supported.");
@@ -370,6 +368,12 @@ void CreatePropertyGraphFunction::ValidateTables(ClientContext &context, CreateP
 		} catch (BinderException &e) {
 			throw Exception(ExceptionType::INVALID, "Catalog '" + edge_table->catalog_name + "' does not exist!");
 		}
+		// The transform links only references written with the qualifiers of their vertex table.
+		ResolveVertexReference(context, info, edge_table->source_pg_table, edge_table->source_catalog,
+		                       edge_table->source_schema, edge_table->source_reference);
+		ResolveVertexReference(context, info, edge_table->destination_pg_table, edge_table->destination_catalog,
+		                       edge_table->destination_schema, edge_table->destination_reference);
+		ValidateEdgeKeys(context, edge_table, table, v_table_names);
 	}
 }
 
