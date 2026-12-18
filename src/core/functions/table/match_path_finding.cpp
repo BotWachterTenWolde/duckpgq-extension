@@ -1,6 +1,7 @@
-#include "duckpgq/core/functions/table/match.hpp"
+#include "duckpgq/core/functions/table/match_path_finding.hpp"
 
 #include "duckpgq/core/functions/table/match_cheapest_path.hpp"
+#include "duckpgq/core/functions/table/match_edge_joins.hpp"
 #include "duckpgq/core/functions/table/match_element_labels.hpp"
 #include "duckpgq/core/utils/compressed_sparse_row.hpp"
 #include "duckpgq/core/utils/duckpgq_sql.hpp"
@@ -112,26 +113,58 @@ PathFindingCSR &PGQMatchFunction::GetPathFindingCSR(PathFindingCSRs &csrs, uniqu
 	return csrs.csrs.back();
 }
 
-unique_ptr<CommonTableExpressionInfo>
-PGQMatchFunction::GenerateShortestPathCTE(CreatePropertyGraphInfo &pg_table, SubPath *edge_subpath,
-                                          PathElement *previous_vertex_element, PathElement *next_vertex_element,
-                                          vector<unique_ptr<ParsedExpression>> &path_finding_conditions,
-                                          const PathFindingCSR &csr) {
-	auto edge_element = GetPathElement(edge_subpath->path_list[0]);
-	auto edge_table = FindGraphTable(edge_element->label, pg_table);
+// The condition that a walk along the quantified edge subpath, within its bounds, leads from prev_binding to
+// next_binding in csr.
+static unique_ptr<ParsedExpression> PGQPathQuantifierCondition(const string &prev_binding, const string &next_binding,
+                                                               const shared_ptr<PropertyGraphTable> &prev_table,
+                                                               const shared_ptr<PropertyGraphTable> &next_table,
+                                                               const shared_ptr<PropertyGraphTable> &edge_table,
+                                                               const SubPath *subpath, const PathFindingCSR &csr) {
+	const auto vertex_count = PGQPathFindingVertexCount(*edge_table, prev_binding);
+	const auto prev_id = PGQPathFindingVertexId(*edge_table, prev_table, prev_binding);
+	const auto next_id = PGQPathFindingVertexId(*edge_table, next_table, next_binding);
+	std::ostringstream expression;
+	if (subpath->lower > 0) {
+		// The shortest path may be shorter than the lower bound while a longer walk fits: ask for a walk within the
+		// bounds instead of filtering on the shortest length. Only its length is computed, no path is built.
+		expression << "iterativelengthbounded(" << csr.csr_id << ", (" << vertex_count << "), " << prev_id << ", "
+		           << next_id << ", add(" << DuckPGQSQL::Column(string("temp"), csr.count_alias) << ", "
+		           << subpath->lower << "), " << subpath->upper << ") IS NOT NULL";
+		return DuckPGQSQL::ParseExpression(expression.str());
+	}
+	expression << "add(" << DuckPGQSQL::Column(string("temp"), csr.count_alias) << ", iterativelength(" << csr.csr_id
+	           << ", (" << vertex_count << "), " << prev_id << ", " << next_id << "))";
+	if (subpath->upper == NumericLimits<int64_t>::Maximum()) {
+		expression << " >= " << subpath->lower;
+		return DuckPGQSQL::ParseExpression(expression.str());
+	}
+	expression << " BETWEEN " << subpath->lower << " AND " << subpath->upper;
+	return DuckPGQSQL::ParseExpression(expression.str());
+}
+
+// The CTE that computes the shortest path along the quantified edge edge_subpath of a named path, between the
+// vertices of previous_vertex_element and next_vertex_element, as rowid lists with their endpoints.
+static unique_ptr<CommonTableExpressionInfo>
+PGQShortestPathCTE(CreatePropertyGraphInfo &pg_table, SubPath *edge_subpath, PathElement *previous_vertex_element,
+                   PathElement *next_vertex_element, vector<unique_ptr<ParsedExpression>> &path_finding_conditions,
+                   const PathFindingCSR &csr) {
+	auto edge_element = PGQMatchFunction::GetPathElement(edge_subpath->path_list[0]);
+	auto edge_table = PGQMatchFunction::FindGraphTable(edge_element->label, pg_table);
 
 	// With a lower bound the shortest path may be shorter than allowed (a source reaches itself in zero steps), so
 	// shortestpathbounded() builds the shortest walk within the bounds instead. The filter from
-	// AddPathQuantifierCondition (iterativelengthbounded, which builds no path) drops the pairs without such a walk
+	// PGQPathQuantifierCondition (iterativelengthbounded, which builds no path) drops the pairs without such a walk
 	// first, so the path is built once, for the pairs that remain.
 	const bool bounded = edge_subpath->lower > 0;
 	const bool heterogeneous = !IsSameGraphVertexReference(*edge_table);
 	// Over an edge table between two different vertex tables the endpoints can come from either table (in both
 	// orders for an undirected edge), so take them from the vertex patterns.
-	const auto previous_vertex_table =
-	    heterogeneous ? FindGraphTable(previous_vertex_element->label, pg_table) : edge_table->source_pg_table;
-	const auto next_vertex_table =
-	    heterogeneous ? FindGraphTable(next_vertex_element->label, pg_table) : edge_table->destination_pg_table;
+	const auto previous_vertex_table = heterogeneous
+	                                       ? PGQMatchFunction::FindGraphTable(previous_vertex_element->label, pg_table)
+	                                       : edge_table->source_pg_table;
+	const auto next_vertex_table = heterogeneous
+	                                   ? PGQMatchFunction::FindGraphTable(next_vertex_element->label, pg_table)
+	                                   : edge_table->destination_pg_table;
 	const auto &previous_binding = previous_vertex_element->variable_binding;
 	const auto &next_binding = next_vertex_element->variable_binding;
 	// (prev)<-[e]-(next) is (next)-[e]->(prev): search the directed CSR from next to prev, and reverse the path that
@@ -142,7 +175,7 @@ PGQMatchFunction::GenerateShortestPathCTE(CreatePropertyGraphInfo &pg_table, Sub
 	const auto &from_table = reversed ? next_vertex_table : previous_vertex_table;
 	const auto &to_table = reversed ? previous_vertex_table : next_vertex_table;
 	path_finding_conditions.push_back(
-	    AddPathQuantifierCondition(from_binding, to_binding, from_table, to_table, edge_table, edge_subpath, csr));
+	    PGQPathQuantifierCondition(from_binding, to_binding, from_table, to_table, edge_table, edge_subpath, csr));
 
 	std::ostringstream path;
 	path << (bounded ? "shortestpathbounded(" : "shortestpath(") << csr.csr_id << ", ("
@@ -177,7 +210,8 @@ PGQMatchFunction::GenerateShortestPathCTE(CreatePropertyGraphInfo &pg_table, Sub
 	}
 
 	auto select_statement = DuckPGQSQL::ParseSelect(query.str());
-	select_statement->node->Cast<SelectNode>().where_clause = CreateWhereClause(path_finding_conditions);
+	select_statement->node->Cast<SelectNode>().where_clause =
+	    PGQMatchFunction::CreateWhereClause(path_finding_conditions);
 	auto cte_info = make_uniq<CommonTableExpressionInfo>();
 	cte_info->query_node = std::move(select_statement->node);
 	return cte_info;
@@ -254,8 +288,8 @@ PGQMatchFunction::CreatePathFindingFunction(vector<unique_ptr<PathReference>> &p
 					                             : "shortest_path_cte" + std::to_string(shortest_path_idx);
 					csrs.shortest_path_ctes[edge_element->variable_binding] = shortest_path_cte_name;
 					final_select_node->cte_map.map[Identifier(shortest_path_cte_name)] =
-					    GenerateShortestPathCTE(pg_table, edge_subpath, previous_vertex_element, next_vertex_element,
-					                            path_finding_conditions, csr);
+					    PGQShortestPathCTE(pg_table, edge_subpath, previous_vertex_element, next_vertex_element,
+					                       path_finding_conditions, csr);
 					path_finding_conditions.clear();
 					PGQAppendCrossJoin(final_select_node->from_table,
 					                   DuckPGQSQL::ParseFromTableRef(shortest_path_cte_name));
@@ -335,32 +369,6 @@ PGQMatchFunction::CreatePathFindingFunction(vector<unique_ptr<PathReference>> &p
 	return final_list;
 }
 
-unique_ptr<ParsedExpression> PGQMatchFunction::AddPathQuantifierCondition(
-    const string &prev_binding, const string &next_binding, const shared_ptr<PropertyGraphTable> &prev_table,
-    const shared_ptr<PropertyGraphTable> &next_table, const shared_ptr<PropertyGraphTable> &edge_table,
-    const SubPath *subpath, const PathFindingCSR &csr) {
-	const auto vertex_count = PGQPathFindingVertexCount(*edge_table, prev_binding);
-	const auto prev_id = PGQPathFindingVertexId(*edge_table, prev_table, prev_binding);
-	const auto next_id = PGQPathFindingVertexId(*edge_table, next_table, next_binding);
-	std::ostringstream expression;
-	if (subpath->lower > 0) {
-		// The shortest path may be shorter than the lower bound while a longer walk fits: ask for a walk within the
-		// bounds instead of filtering on the shortest length. Only its length is computed, no path is built.
-		expression << "iterativelengthbounded(" << csr.csr_id << ", (" << vertex_count << "), " << prev_id << ", "
-		           << next_id << ", add(" << DuckPGQSQL::Column(string("temp"), csr.count_alias) << ", "
-		           << subpath->lower << "), " << subpath->upper << ") IS NOT NULL";
-		return DuckPGQSQL::ParseExpression(expression.str());
-	}
-	expression << "add(" << DuckPGQSQL::Column(string("temp"), csr.count_alias) << ", iterativelength(" << csr.csr_id
-	           << ", (" << vertex_count << "), " << prev_id << ", " << next_id << "))";
-	if (subpath->upper == NumericLimits<int64_t>::Maximum()) {
-		expression << " >= " << subpath->lower;
-		return DuckPGQSQL::ParseExpression(expression.str());
-	}
-	expression << " BETWEEN " << subpath->lower << " AND " << subpath->upper;
-	return DuckPGQSQL::ParseExpression(expression.str());
-}
-
 void PGQMatchFunction::AddPathFinding(unique_ptr<SelectNode> &select_node,
                                       vector<unique_ptr<ParsedExpression>> &conditions, const string &prev_binding,
                                       const string &edge_binding, const string &next_binding,
@@ -409,7 +417,7 @@ void PGQMatchFunction::AddPathFinding(unique_ptr<SelectNode> &select_node,
 	//! WHERE __x<n>.temp + iterativelength(<csr_id>, (SELECT count(c.id)
 	//!       from dst c, a.rowid, b.rowid) between lower and upper
 	conditions.push_back(
-	    AddPathQuantifierCondition(src_binding, dst_binding, src_table, dst_table, edge_table, subpath, csr));
+	    PGQPathQuantifierCondition(src_binding, dst_binding, src_table, dst_table, edge_table, subpath, csr));
 	//! END
 	//! WHERE __x<n>.temp + iterativelength(<csr_id>, (SELECT count(s.id)
 	//! from src s, a.rowid, b.rowid) between lower and upper

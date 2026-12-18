@@ -1,5 +1,7 @@
 #include "duckpgq/core/functions/table/match_vertex_elimination.hpp"
 
+#include "duckpgq/core/functions/table/match_edge_joins.hpp"
+
 #include "duckpgq/core/utils/duckpgq_sql.hpp"
 #include "duckpgq/core/utils/duckpgq_utils.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -355,8 +357,8 @@ void VertexEliminationPlanner::EmitJoinConditions(vector<unique_ptr<ParsedExpres
 		auto plan = eliminated.find(vertex_alias);
 		if (plan == eliminated.end()) {
 			for (auto &reference : info.edge_references) {
-				conditions.push_back(PGQMatchFunction::CreateMatchJoinExpression(
-				    reference.vertex_keys, reference.edge_keys, vertex_alias, reference.edge_alias));
+				conditions.push_back(CreateMatchJoinExpression(reference.vertex_keys, reference.edge_keys, vertex_alias,
+				                                               reference.edge_alias));
 			}
 			continue;
 		}

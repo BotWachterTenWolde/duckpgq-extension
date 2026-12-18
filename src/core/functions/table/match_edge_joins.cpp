@@ -1,4 +1,4 @@
-#include "duckpgq/core/functions/table/match.hpp"
+#include "duckpgq/core/functions/table/match_edge_joins.hpp"
 
 #include "duckpgq/core/utils/duckpgq_sql.hpp"
 #include "duckpgq/core/utils/duckpgq_utils.hpp"
@@ -16,6 +16,33 @@ bool IsSameGraphVertexReference(const PropertyGraphTable &edge_table) {
 	return edge_table.source_catalog == edge_table.destination_catalog &&
 	       edge_table.source_schema == edge_table.destination_schema &&
 	       edge_table.source_reference == edge_table.destination_reference;
+}
+
+unique_ptr<ParsedExpression> CreateMatchJoinExpression(vector<Identifier> vertex_keys, vector<Identifier> edge_keys,
+                                                       const string &vertex_alias, const string &edge_alias) {
+	vector<unique_ptr<ParsedExpression>> conditions;
+
+	if (vertex_keys.size() != edge_keys.size()) {
+		throw BinderException("Vertex columns and edge columns size mismatch");
+	}
+	for (idx_t i = 0; i < vertex_keys.size(); i++) {
+		auto vertex_colref = CreateColumnRefExpression(vertex_keys[i], vertex_alias);
+		auto edge_colref = CreateColumnRefExpression(edge_keys[i], edge_alias);
+		conditions.push_back(make_uniq<ComparisonExpression>(ExpressionType::COMPARE_EQUAL, std::move(vertex_colref),
+		                                                     std::move(edge_colref)));
+	}
+	unique_ptr<ParsedExpression> where_clause;
+
+	for (auto &condition : conditions) {
+		if (where_clause) {
+			where_clause = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(where_clause),
+			                                                std::move(condition));
+		} else {
+			where_clause = std::move(condition);
+		}
+	}
+
+	return where_clause;
 }
 
 namespace {
@@ -127,10 +154,8 @@ string UndirectedEdgeKeyColumns(const PropertyGraphTable &edge_table, const Undi
 	return StringUtil::Join(columns, ", ");
 }
 
-} // namespace
-
-void PGQMatchFunction::CheckEdgeTableConstraints(const Identifier &src_reference, const Identifier &dst_reference,
-                                                 const shared_ptr<PropertyGraphTable> &edge_table) {
+void CheckEdgeTableConstraints(const Identifier &src_reference, const Identifier &dst_reference,
+                               const shared_ptr<PropertyGraphTable> &edge_table) {
 	if (src_reference != edge_table->source_reference) {
 		throw BinderException("Label %s is not registered as a source reference "
 		                      "for edge pattern of table %s",
@@ -143,41 +168,13 @@ void PGQMatchFunction::CheckEdgeTableConstraints(const Identifier &src_reference
 	}
 }
 
-unique_ptr<ParsedExpression> PGQMatchFunction::CreateMatchJoinExpression(vector<Identifier> vertex_keys,
-                                                                         vector<Identifier> edge_keys,
-                                                                         const string &vertex_alias,
-                                                                         const string &edge_alias) {
-	vector<unique_ptr<ParsedExpression>> conditions;
-
-	if (vertex_keys.size() != edge_keys.size()) {
-		throw BinderException("Vertex columns and edge columns size mismatch");
-	}
-	for (idx_t i = 0; i < vertex_keys.size(); i++) {
-		auto vertex_colref = CreateColumnRefExpression(vertex_keys[i], vertex_alias);
-		auto edge_colref = CreateColumnRefExpression(edge_keys[i], edge_alias);
-		conditions.push_back(make_uniq<ComparisonExpression>(ExpressionType::COMPARE_EQUAL, std::move(vertex_colref),
-		                                                     std::move(edge_colref)));
-	}
-	unique_ptr<ParsedExpression> where_clause;
-
-	for (auto &condition : conditions) {
-		if (where_clause) {
-			where_clause = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(where_clause),
-			                                                std::move(condition));
-		} else {
-			where_clause = std::move(condition);
-		}
-	}
-
-	return where_clause;
-}
-
-void PGQMatchFunction::RecordVertexJoin(VertexJoinMap &vertex_joins, const string &vertex_alias,
-                                        const vector<Identifier> &vertex_keys, const string &edge_alias,
-                                        const vector<Identifier> &edge_keys,
-                                        const shared_ptr<PropertyGraphTable> &edge_table,
-                                        const shared_ptr<PropertyGraphTable> &referenced_vertex_table,
-                                        vector<vector<Identifier>> backing_keys) {
+// Record that vertex_alias.vertex_keys = edge_alias.edge_keys. The condition itself is emitted later by the
+// VertexEliminationPlanner, which may replace it when the vertex is eliminated.
+void RecordVertexJoin(VertexJoinMap &vertex_joins, const string &vertex_alias, const vector<Identifier> &vertex_keys,
+                      const string &edge_alias, const vector<Identifier> &edge_keys,
+                      const shared_ptr<PropertyGraphTable> &edge_table,
+                      const shared_ptr<PropertyGraphTable> &referenced_vertex_table,
+                      vector<vector<Identifier>> backing_keys = {}) {
 	if (vertex_keys.size() != edge_keys.size()) {
 		throw BinderException("Vertex columns and edge columns size mismatch");
 	}
@@ -194,9 +191,9 @@ void PGQMatchFunction::RecordVertexJoin(VertexJoinMap &vertex_joins, const strin
 	vertex_joins.AddReference(vertex_alias, std::move(reference));
 }
 
-void PGQMatchFunction::EdgeTypeAny(const shared_ptr<PropertyGraphTable> &edge_table, const string &edge_binding,
-                                   const string &prev_binding, const string &next_binding, VertexJoinMap &vertex_joins,
-                                   unique_ptr<TableRef> &from_clause) {
+void EdgeTypeAny(const shared_ptr<PropertyGraphTable> &edge_table, const string &edge_binding,
+                 const string &prev_binding, const string &next_binding, VertexJoinMap &vertex_joins,
+                 unique_ptr<TableRef> &from_clause) {
 	const auto key_pairs = PairEdgeKeyColumnsByName(*edge_table);
 	auto keys = GetUndirectedEdgeKeys(*edge_table, UndirectedEdgeSwapPairs(*edge_table, key_pairs));
 	// Each half carries the edge row as stored, with its rowid, after the oriented key columns. When the table has a
@@ -220,10 +217,9 @@ void PGQMatchFunction::EdgeTypeAny(const shared_ptr<PropertyGraphTable> &edge_ta
 	                 {edge_table->destination_fk, std::move(keys.destination_partners)});
 }
 
-void PGQMatchFunction::EdgeTypeLeft(const shared_ptr<PropertyGraphTable> &edge_table, const Identifier &next_table_name,
-                                    const Identifier &prev_table_name, const string &edge_binding,
-                                    const string &prev_binding, const string &next_binding,
-                                    VertexJoinMap &vertex_joins) {
+void EdgeTypeLeft(const shared_ptr<PropertyGraphTable> &edge_table, const Identifier &next_table_name,
+                  const Identifier &prev_table_name, const string &edge_binding, const string &prev_binding,
+                  const string &next_binding, VertexJoinMap &vertex_joins) {
 	CheckEdgeTableConstraints(next_table_name, prev_table_name, edge_table);
 	RecordVertexJoin(vertex_joins, next_binding, edge_table->source_pk, edge_binding, edge_table->source_fk, edge_table,
 	                 edge_table->source_pg_table);
@@ -231,10 +227,9 @@ void PGQMatchFunction::EdgeTypeLeft(const shared_ptr<PropertyGraphTable> &edge_t
 	                 edge_table, edge_table->destination_pg_table);
 }
 
-void PGQMatchFunction::EdgeTypeRight(const shared_ptr<PropertyGraphTable> &edge_table,
-                                     const Identifier &next_table_name, const Identifier &prev_table_name,
-                                     const string &edge_binding, const string &prev_binding, const string &next_binding,
-                                     VertexJoinMap &vertex_joins) {
+void EdgeTypeRight(const shared_ptr<PropertyGraphTable> &edge_table, const Identifier &next_table_name,
+                   const Identifier &prev_table_name, const string &edge_binding, const string &prev_binding,
+                   const string &next_binding, VertexJoinMap &vertex_joins) {
 	CheckEdgeTableConstraints(prev_table_name, next_table_name, edge_table);
 	RecordVertexJoin(vertex_joins, prev_binding, edge_table->source_pk, edge_binding, edge_table->source_fk, edge_table,
 	                 edge_table->source_pg_table);
@@ -242,11 +237,10 @@ void PGQMatchFunction::EdgeTypeRight(const shared_ptr<PropertyGraphTable> &edge_
 	                 edge_table, edge_table->destination_pg_table);
 }
 
-void PGQMatchFunction::EdgeTypeLeftRight(const shared_ptr<PropertyGraphTable> &edge_table, const string &edge_binding,
-                                         const string &prev_binding, const string &next_binding,
-                                         VertexJoinMap &vertex_joins,
-                                         case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map,
-                                         int32_t &extra_alias_counter) {
+void EdgeTypeLeftRight(const shared_ptr<PropertyGraphTable> &edge_table, const string &edge_binding,
+                       const string &prev_binding, const string &next_binding, VertexJoinMap &vertex_joins,
+                       case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map,
+                       int32_t &extra_alias_counter) {
 	// One copy of the edge table per direction: edge_binding points from next to prev ...
 	RecordVertexJoin(vertex_joins, next_binding, edge_table->source_pk, edge_binding, edge_table->source_fk, edge_table,
 	                 edge_table->source_pg_table);
@@ -265,6 +259,8 @@ void PGQMatchFunction::EdgeTypeLeftRight(const shared_ptr<PropertyGraphTable> &e
 	RecordVertexJoin(vertex_joins, next_binding, edge_table->destination_pk, additional_edge_alias,
 	                 edge_table->destination_fk, edge_table, edge_table->destination_pg_table);
 }
+
+} // namespace
 
 void PGQMatchFunction::AddEdgeJoins(const shared_ptr<PropertyGraphTable> &edge_table,
                                     const shared_ptr<PropertyGraphTable> &previous_vertex_table,

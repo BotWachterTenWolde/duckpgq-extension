@@ -1,5 +1,7 @@
 #include "duckpgq/core/functions/table/match_optional_segment.hpp"
 
+#include "duckpgq/core/functions/table/match_edge_joins.hpp"
+
 #include "duckpgq/core/utils/duckpgq_sql.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
 
@@ -26,8 +28,8 @@ void PGQAppendOptionalSegment(OptionalMatchSegment &segment, unique_ptr<TableRef
 		// Conditions on the vertex before the optional edge join the segment to from_clause; the rest stay inside.
 		auto &conditions = segment.prev_binding == vertex_alias ? outer_conditions : inner_conditions;
 		for (auto &reference : segment.vertex_joins.entries[vertex_alias].edge_references) {
-			conditions.push_back(PGQMatchFunction::CreateMatchJoinExpression(reference.vertex_keys, reference.edge_keys,
-			                                                                 vertex_alias, reference.edge_alias));
+			conditions.push_back(CreateMatchJoinExpression(reference.vertex_keys, reference.edge_keys, vertex_alias,
+			                                               reference.edge_alias));
 		}
 	}
 	for (auto &condition : segment.conditions) {

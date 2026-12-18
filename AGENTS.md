@@ -113,8 +113,10 @@ what the syntax decides; anything that needs the catalog or the graph is checked
 - DDL and introspection: `create_property_graph.cpp`, `alter_property_graph.cpp`, `drop_property_graph.cpp`,
   `describe_property_graph.cpp`, `summarize_property_graph.cpp`. They validate against the catalog and change graphs
   only through `DuckPGQState::StagePropertyGraph`.
-- The `GRAPH_TABLE` translation: `PGQMatchFunction`, declared in `match.hpp`, with one file per stage and a
-  header per stage for what the stages share. `match.cpp` holds the entry, `MatchBindReplace`, which expands the
+- The `GRAPH_TABLE` translation: `PGQMatchFunction`, declared in `match.hpp`, with one file per stage. The class
+  holds only the steps that more than one file calls, grouped in `match.hpp` by the file that defines them; a helper
+  that one stage alone uses is local to that stage's file, and a free function that stages share is declared in the
+  header of the stage that defines it (`match_edge_joins.hpp`, `match_path_finding.hpp`, ...). `match.cpp` holds the entry, `MatchBindReplace`, which expands the
   branches and unions their translations, and `TranslateMatch`, a sequence of named steps over one branch, with
   `ProcessPathList`, which walks a path pattern. The labels of element patterns written without one are resolved,
   and the sublabel filters and `CheckInheritance` applied, in `match_element_labels.cpp`
