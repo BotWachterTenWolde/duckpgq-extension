@@ -116,10 +116,7 @@ static void PersonalizedPageRankFunction(DataChunk &args, ExpressionState &state
 			    rank = &PersonalizedPageRanks(context, info.csr_id, source);
 			    rank_source = source;
 		    }
-		    if (vertex < 0 || vertex >= NumericCast<int64_t>(rank->size())) {
-			    return nullopt;
-		    }
-		    return (*rank)[NumericCast<idx_t>(vertex)];
+		    return LookUpVertexValue(vertex, *rank);
 	    });
 }
 
