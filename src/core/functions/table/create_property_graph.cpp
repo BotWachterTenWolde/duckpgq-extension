@@ -252,6 +252,29 @@ void CreatePropertyGraphFunction::ValidatePrimaryKeyInTable(ClientContext &conte
 	}
 }
 
+void CreatePropertyGraphFunction::ValidateEdgeKeys(ClientContext &context, shared_ptr<PropertyGraphTable> &edge_table,
+                                                   optional_ptr<TableCatalogEntry> &table,
+                                                   const case_insensitive_set_t &v_table_names) {
+	auto &table_constraints = table->GetConstraints();
+
+	ValidateKeys(edge_table, edge_table->source_reference, "source", edge_table->source_pk, edge_table->source_fk,
+	             table_constraints);
+	ValidateKeyColumnCount(*edge_table, edge_table->source_reference, "source", edge_table->source_pk,
+	                       edge_table->source_fk);
+	ValidateForeignKeyColumns(edge_table, edge_table->source_fk, table);
+
+	ValidateKeys(edge_table, edge_table->destination_reference, "destination", edge_table->destination_pk,
+	             edge_table->destination_fk, table_constraints);
+	ValidateKeyColumnCount(*edge_table, edge_table->destination_reference, "destination", edge_table->destination_pk,
+	                       edge_table->destination_fk);
+	ValidateForeignKeyColumns(edge_table, edge_table->destination_fk, table);
+
+	ValidateVertexTableRegistration(edge_table->source_pg_table, v_table_names);
+	ValidatePrimaryKeyInTable(context, edge_table->source_pg_table, edge_table->source_pk);
+	ValidateVertexTableRegistration(edge_table->destination_pg_table, v_table_names);
+	ValidatePrimaryKeyInTable(context, edge_table->destination_pg_table, edge_table->destination_pk);
+}
+
 unique_ptr<FunctionData> CreatePropertyGraphFunction::CreatePropertyGraphBind(ClientContext &context,
                                                                               TableFunctionBindInput &input,
                                                                               vector<LogicalType> &return_types,
@@ -335,36 +358,7 @@ void CreatePropertyGraphFunction::ValidateTables(ClientContext &context, CreateP
 			ResolveVertexReference(context, info, edge_table->destination_pg_table, edge_table->destination_catalog,
 			                       edge_table->destination_schema, edge_table->destination_reference);
 
-			auto &table_constraints = table->GetConstraints();
-
-			ValidateKeys(edge_table, edge_table->source_reference, "source", edge_table->source_pk,
-			             edge_table->source_fk, table_constraints);
-			ValidateKeyColumnCount(*edge_table, edge_table->source_reference, "source", edge_table->source_pk,
-			                       edge_table->source_fk);
-
-			// Check source foreign key columns exist in the table
-			ValidateForeignKeyColumns(edge_table, edge_table->source_fk, table);
-
-			// Validate destination keys
-			ValidateKeys(edge_table, edge_table->destination_reference, "destination", edge_table->destination_pk,
-			             edge_table->destination_fk, table_constraints);
-			ValidateKeyColumnCount(*edge_table, edge_table->destination_reference, "destination",
-			                       edge_table->destination_pk, edge_table->destination_fk);
-
-			// Check destination foreign key columns exist in the table
-			ValidateForeignKeyColumns(edge_table, edge_table->destination_fk, table);
-
-			// Validate source table registration
-			ValidateVertexTableRegistration(edge_table->source_pg_table, v_table_names);
-
-			// Validate primary keys in the source table
-			ValidatePrimaryKeyInTable(context, edge_table->source_pg_table, edge_table->source_pk);
-
-			// Validate destination table registration
-			ValidateVertexTableRegistration(edge_table->destination_pg_table, v_table_names);
-
-			// Validate primary keys in the destination table
-			ValidatePrimaryKeyInTable(context, edge_table->destination_pg_table, edge_table->destination_pk);
+			ValidateEdgeKeys(context, edge_table, table, v_table_names);
 		} catch (CatalogException &e) {
 			auto table = GetPropertyGraphView(context, edge_table);
 			if (table) {

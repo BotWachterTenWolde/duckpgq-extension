@@ -64,6 +64,10 @@ public:
 	static void ValidateForeignKeyColumns(shared_ptr<PropertyGraphTable> &edge_table,
 	                                      const vector<Identifier> &fk_columns, optional_ptr<TableCatalogEntry> &table);
 
+	//! Checks the source and destination keys of a bound edge table whose vertex references are resolved.
+	static void ValidateEdgeKeys(ClientContext &context, shared_ptr<PropertyGraphTable> &edge_table,
+	                             optional_ptr<TableCatalogEntry> &table, const case_insensitive_set_t &v_table_names);
+
 	//! The element tables of [tables] that a name as written matches. An unqualified name matches by table name
 	//! (SQL/PGQ 11.21 SR 4b); a qualified one by the table it resolves to, or by its bound qualifiers when that table
 	//! is gone.
