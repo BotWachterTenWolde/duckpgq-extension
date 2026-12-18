@@ -1,6 +1,6 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckpgq/common.hpp"
-#include "duckpgq/core/functions/function_data/pagerank_function_data.hpp"
+#include "duckpgq/core/functions/function_data/csr_id_function_data.hpp"
 #include <duckpgq/core/functions/scalar.hpp>
 #include <duckpgq/core/utils/csr_vertex_values.hpp>
 #include <duckpgq/core/utils/duckpgq_utils.hpp>
@@ -59,7 +59,7 @@ static void ComputePageRank(ClientContext &context, const int64_t *v, const vect
 
 static void PageRankFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
-	auto &info = func_expr.BindInfo()->Cast<PageRankFunctionData>();
+	auto &info = func_expr.BindInfo()->Cast<CSRIdFunctionData>();
 	auto &context = state.GetContext();
 
 	// Computed once per query, under the lock of its slot, so every thread reads the converged ranks
@@ -77,7 +77,7 @@ static void PageRankFunction(DataChunk &args, ExpressionState &state, Vector &re
 //------------------------------------------------------------------------------
 void CoreScalarFunctions::RegisterPageRankScalarFunction(ExtensionLoader &loader) {
 	ScalarFunction function("pagerank", {LogicalType::INTEGER, LogicalType::BIGINT}, LogicalType::DOUBLE,
-	                        PageRankFunction, PageRankFunctionData::PageRankBind);
+	                        PageRankFunction, CSRIdFunctionData::Bind);
 	// A CSR id that is not a CSR of the query is reported as an error.
 	function.SetFallible();
 	loader.RegisterFunction(function);
