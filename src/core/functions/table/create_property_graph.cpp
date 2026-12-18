@@ -43,6 +43,64 @@ static void ThrowMissingVertexReference(CreatePropertyGraphInfo &info, const Ide
 	                    table_name.GetIdentifierName());
 }
 
+//! Binds written qualifiers the way DuckDB binds table names, so that db2.person and memory.main.person compare to the
+//! bound names stored in the graph.
+static void BindQualifiers(ClientContext &context, Identifier &catalog, Identifier &schema) {
+	try {
+		Binder::BindSchemaOrCatalog(context, catalog, schema);
+	} catch (CatalogException &) {
+	} catch (BinderException &) {
+	}
+}
+
+vector<shared_ptr<PropertyGraphTable>>
+CreatePropertyGraphFunction::MatchElementTables(ClientContext &context,
+                                                const vector<shared_ptr<PropertyGraphTable>> &tables,
+                                                Identifier catalog, Identifier schema, const Identifier &name) {
+	vector<shared_ptr<PropertyGraphTable>> result;
+	if (catalog.empty() && schema.empty()) {
+		for (auto &table : tables) {
+			if (table->table_name == name) {
+				result.push_back(table);
+			}
+		}
+		return result;
+	}
+	BindQualifiers(context, catalog, schema);
+	auto entry = TryGetTableEntry(context, QualifiedName(catalog, schema, name));
+	for (auto &table : tables) {
+		if (entry ? TryGetPropertyGraphTableEntry(context, *table).get() == entry.get()
+		          : (table->catalog_name == catalog && table->schema_name == schema && table->table_name == name)) {
+			result.push_back(table);
+		}
+	}
+	return result;
+}
+
+void CreatePropertyGraphFunction::ResolveVertexReference(ClientContext &context, const CreatePropertyGraphInfo &info,
+                                                         shared_ptr<PropertyGraphTable> &vertex_table,
+                                                         Identifier &catalog, Identifier &schema,
+                                                         Identifier &reference) {
+	if (!vertex_table) {
+		auto matches = MatchElementTables(context, info.vertex_tables, catalog, schema, reference);
+		if (matches.size() > 1) {
+			throw BinderException(
+			    "Vertex table name %s is ambiguous in property graph %s; qualify it with its schema or catalog",
+			    reference, info.property_graph_name);
+		}
+		if (matches.empty()) {
+			auto full_name = (catalog.empty() ? "" : catalog.GetIdentifierName() + ".") +
+			                 (schema.empty() ? "" : schema.GetIdentifierName() + ".") + reference.GetIdentifierName();
+			throw Exception(ExceptionType::INVALID,
+			                "Table '" + full_name + "' not found in the property graph " + info.property_graph_name + ".");
+		}
+		vertex_table = matches[0];
+	}
+	catalog = vertex_table->catalog_name;
+	schema = vertex_table->schema_name;
+	reference = vertex_table->table_name;
+}
+
 static vector<Identifier> ExpandAllColumnsExcept(vector<string> column_names,
                                                  const vector<Identifier> &except_columns) {
 	auto excluded_columns = IdentifiersToStrings(except_columns);
