@@ -1,5 +1,6 @@
 #include "duckpgq/core/functions/table/match_element_rewrite.hpp"
 #include "duckpgq/core/functions/table/match_cheapest_path.hpp"
+#include "duckpgq/core/functions/table/match_element_predicates.hpp"
 
 #include "duckpgq/core/utils/duckpgq_sql.hpp"
 #include "duckpgq/core/utils/duckpgq_utils.hpp"
@@ -15,18 +16,14 @@
 
 namespace duckdb {
 
-// How an element variable of the MATCH is bound, as far as ELEMENT_ID (6.6) is concerned.
-struct PGQElementBinding {
-	//! Bound to one element per match. The variable of a quantified edge is a group variable instead.
-	bool singleton = true;
-};
-
 struct PGQMatchFunctionContext {
-	explicit PGQMatchFunctionContext(const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &element_tables)
-	    : element_tables(element_tables) {
+	PGQMatchFunctionContext(const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &element_tables,
+	                        const CreatePropertyGraphInfo &pg_table)
+	    : element_tables(element_tables), pg_table(pg_table) {
 	}
 
 	const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &element_tables;
+	const CreatePropertyGraphInfo &pg_table;
 	case_insensitive_map_t<PGQElementBinding> element_bindings;
 	//! The struct a bare element variable is replaced with, per variable whose table is in the catalog.
 	case_insensitive_map_t<string> element_struct_sql;
@@ -225,10 +222,10 @@ static void PGQRewriteLambda(LambdaExpression &lambda, const PGQMatchFunctionCon
 	PGQRewriteExpression(lambda.RightMutable(), body_context, column, false, local_edge);
 }
 
-// Rewrites ELEMENT_ID(<element variable>), MATCHNUM() and bare element variables in [expression], and rejects a
-// function of a path variable outside the COLUMNS clause. [column] is set
-// for an expression of the COLUMNS clause, [top_level] for the whole expression of a column. Inside the WHERE of a
-// quantified edge, [local_edge] is that edge's variable, which there denotes the one edge the WHERE is evaluated for.
+// Rewrites ELEMENT_ID(<element variable>), MATCHNUM(), the predicates on element variables and bare element variables
+// in [expression], and rejects a function of a path variable outside the COLUMNS clause. [column] is set for an
+// expression of the COLUMNS clause, [top_level] for the whole expression of a column. Inside the WHERE of a quantified
+// edge, [local_edge] is that edge's variable, which there denotes the one edge the WHERE is evaluated for.
 static void PGQRewriteExpression(unique_ptr<ParsedExpression> &expression, const PGQMatchFunctionContext &context,
                                  bool column, bool top_level, const string &local_edge) {
 	if (!expression) {
@@ -265,6 +262,10 @@ static void PGQRewriteExpression(unique_ptr<ParsedExpression> &expression, const
 		PGQRewriteElementId(expression, context, column, top_level, local_edge);
 		return;
 	}
+	PGQElementScope scope {context.element_tables, context.element_bindings, context.pg_table, local_edge};
+	if (PGQRewriteElementPredicate(expression, scope)) {
+		return;
+	}
 	recurse();
 }
 
@@ -287,8 +288,8 @@ static void PGQRewritePathList(vector<unique_ptr<PathReference>> &path_list, con
 
 void PGQRewriteMatchFunctions(ClientContext &context, MatchExpression &match,
                               const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &element_tables,
-                              const string &matchnum_sql) {
-	PGQMatchFunctionContext function_context(element_tables);
+                              const CreatePropertyGraphInfo &pg_table, const string &matchnum_sql) {
+	PGQMatchFunctionContext function_context(element_tables, pg_table);
 	function_context.matchnum_sql = matchnum_sql;
 	PGQCollectElementStructs(context, function_context);
 	for (auto &path_pattern : match.path_patterns) {

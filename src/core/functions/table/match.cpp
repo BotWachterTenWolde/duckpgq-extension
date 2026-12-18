@@ -2,6 +2,7 @@
 #include "duckpgq/core/functions/table/match.hpp"
 #include "duckpgq/core/functions/table/match_cheapest_path.hpp"
 #include "duckpgq/core/functions/table/match_element_labels.hpp"
+#include "duckpgq/core/functions/table/match_element_predicates.hpp"
 #include "duckpgq/core/functions/table/match_element_rewrite.hpp"
 #include "duckpgq/core/functions/table/match_zero_length.hpp"
 #include "duckpgq/core/parser/duckpgq_grammar.hpp"
@@ -287,6 +288,10 @@ static void PGQResolvePropertyRefs(ParsedExpression &expression,
 		if (column && *column != column_names[1]) {
 			column_names[1] = *column;
 		}
+		return;
+	}
+	// The property name of PROPERTY_EXISTS(x, name) is a name, not a reference; PGQRewriteElementPredicate reads it.
+	if (PGQIsPropertyExists(expression)) {
 		return;
 	}
 	ParsedExpressionIterator::EnumerateChildren(
@@ -1960,7 +1965,7 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 		// ELEMENT_ID of an element variable becomes an expression over its rowid, and a bare element variable the
 		// struct of its row, before the path translation consumes the element WHERE clauses and before vertex-join
 		// elimination, which keeps a vertex whose rowid is used.
-		PGQRewriteMatchFunctions(context, *ref, alias_to_vertex_and_edge_tables, matchnum_sql);
+		PGQRewriteMatchFunctions(context, *ref, alias_to_vertex_and_edge_tables, *pg_table, matchnum_sql);
 	}
 
 	// After the property references are resolved: a sublabel filter references the discriminator column, which need
