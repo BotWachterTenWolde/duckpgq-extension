@@ -56,16 +56,35 @@ string PGQIsDirectedSQL(const FunctionExpression &function, const PGQElementScop
 	return PGQTruthValueOfBound({edge}, true);
 }
 
-// 8.3: the main label of a table holds for each of its rows, a sublabel for the rows with its discriminator bit.
-string PGQIsLabeledSQL(const FunctionExpression &function, const PGQElementScope &scope) {
-	auto &arguments = function.GetArguments();
-	if (arguments.size() < 2) {
-		throw BinderException("IS LABELED takes an element variable and at least one label");
+bool PGQIsLabelArgument(const ParsedExpression &argument) {
+	if (argument.GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return false;
 	}
+	auto value = argument.Cast<ConstantExpression>().GetLiteral().ToValue();
+	return !value.IsNull() && value.type().id() == LogicalTypeId::VARCHAR;
+}
+
+// The label names of IS LABELED, which the grammar passes as string constants; a direct call of the internal function
+// can pass anything.
+vector<string> PGQLabelArguments(const FunctionExpression &function) {
+	auto &arguments = function.GetArguments();
 	vector<string> labels;
 	for (idx_t i = 1; i < arguments.size(); i++) {
-		labels.push_back(StringValue::Get(PGQArgument(function, i).Cast<ConstantExpression>().GetLiteral().ToValue()));
+		auto &argument = PGQArgument(function, i);
+		if (!PGQIsLabelArgument(argument)) {
+			break;
+		}
+		labels.push_back(StringValue::Get(argument.Cast<ConstantExpression>().GetLiteral().ToValue()));
 	}
+	if (labels.empty() || labels.size() + 1 != arguments.size()) {
+		throw BinderException("IS LABELED takes an element variable and at least one label");
+	}
+	return labels;
+}
+
+// 8.3: the main label of a table holds for each of its rows, a sublabel for the rows with its discriminator bit.
+string PGQIsLabeledSQL(const FunctionExpression &function, const PGQElementScope &scope) {
+	auto labels = PGQLabelArguments(function);
 	auto predicate = "IS LABELED " + StringUtil::Join(labels, "|");
 	string variable;
 	auto &table = PGQPredicateOperand(PGQArgument(function, 0), PGQElementKind::ANY, predicate, scope, variable);

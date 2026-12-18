@@ -35,6 +35,15 @@ IBM
 UvA
 VU
 
+# A COLUMNS entry without AS is named after the predicate as written.
+query TTT
+SELECT "o.name", "o IS LABELED company|university", "o IS NOT LABELED university" FROM GRAPH_TABLE (pg MATCH (o:Organisation) COLUMNS (o.name AS "o.name", o IS LABELED company|university, o IS NOT LABELED university)) ORDER BY 1;
+----
+CWI	true	true
+IBM	false	true
+UvA	true	false
+VU	true	false
+
 # A sublabel holds for the rows whose discriminator has its bit set.
 query T
 FROM GRAPH_TABLE (pg MATCH (o:Organisation) WHERE o IS LABELED university COLUMNS (o.name)) ORDER BY 1;
@@ -105,6 +114,22 @@ statement error
 FROM GRAPH_TABLE (pg MATCH (o:Organisation) WHERE q IS LABELED Person COLUMNS (o.name));
 ----
 <REGEX>:Binder Error:.*q is not an element variable of the MATCH.*
+
+# The internal function of the predicate can be called by name; its labels must be string constants.
+statement error
+FROM GRAPH_TABLE (pg MATCH (o:Organisation) WHERE __pgq_is_labeled(o, o.name) COLUMNS (o.name));
+----
+Binder Error: IS LABELED takes an element variable and at least one label
+
+statement error
+FROM GRAPH_TABLE (pg MATCH (o:Organisation) WHERE __pgq_is_labeled(o, 1) COLUMNS (o.name));
+----
+Binder Error: IS LABELED takes an element variable and at least one label
+
+statement error
+FROM GRAPH_TABLE (pg MATCH (o:Organisation) WHERE __pgq_is_labeled(o, 'university', NULL) COLUMNS (o.name));
+----
+Binder Error: IS LABELED takes an element variable and at least one label
 
 # The colon form x : <label expression> is not accepted in an expression.
 statement error
