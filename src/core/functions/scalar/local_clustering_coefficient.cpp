@@ -15,7 +15,7 @@ static void LocalClusteringCoefficientFunction(DataChunk &args, ExpressionState 
 	auto duckpgq_state = GetDuckPGQState(info.context);
 
 	auto &csr = duckpgq_state->GetCompleteCSR(info.csr_id, "local clustering coefficient");
-	int64_t *v = reinterpret_cast<int64_t *>(csr.v);
+	auto v = csr.Offsets();
 	vector<int64_t> &e = csr.e;
 	DuckPGQBitmap neighbors(csr.vsize);
 	InterruptChecker interrupt(state.GetContext());

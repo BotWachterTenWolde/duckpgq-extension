@@ -11,7 +11,7 @@
 
 namespace duckdb {
 
-static bool IterativeLength(int64_t v_size, int64_t *v, vector<int64_t> &e, vector<std::bitset<LANE_LIMIT>> &seen,
+static bool IterativeLength(int64_t v_size, const int64_t *v, vector<int64_t> &e, vector<std::bitset<LANE_LIMIT>> &seen,
                             vector<std::bitset<LANE_LIMIT>> &visit, vector<std::bitset<LANE_LIMIT>> &next) {
 	bool change = false;
 	for (auto i = 0; i < v_size; i++) {
@@ -40,7 +40,7 @@ static void IterativeLengthFunction(DataChunk &args, ExpressionState &state, Vec
 
 	auto &csr = duckpgq_state->GetCompleteCSR(info.csr_id, "iterativelength");
 	int64_t v_size = args.data[1].GetValue(0).GetValue<int64_t>();
-	int64_t *v = reinterpret_cast<int64_t *>(csr.v);
+	auto v = csr.Offsets();
 	vector<int64_t> &e = csr.e;
 
 	// get src and dst vectors for searches

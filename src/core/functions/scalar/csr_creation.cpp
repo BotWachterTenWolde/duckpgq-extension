@@ -28,7 +28,7 @@ static void CsrInitializeVertex(ClientContext &client, DuckPGQState &context, in
 		// apply the first element id is repeated across, can I access the value
 		// directly?
 		csr->memory.Reserve<std::atomic<int64_t>>(v_size + 2);
-		csr->v = new std::atomic<int64_t>[v_size + 2];
+		csr->v = make_unsafe_uniq_array<std::atomic<int64_t>>(v_size + 2);
 		csr->vsize = v_size + 2;
 
 		for (idx_t i = 0; i < (idx_t)v_size + 2; i++) {

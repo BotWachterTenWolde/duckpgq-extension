@@ -13,7 +13,7 @@
 
 namespace duckdb {
 
-static bool IterativeLength(int64_t v_size, int64_t *V, vector<int64_t> &E, vector<int64_t> &edge_ids,
+static bool IterativeLength(int64_t v_size, const int64_t *V, vector<int64_t> &E, vector<int64_t> &edge_ids,
                             vector<std::vector<int64_t>> &parents_v, vector<std::vector<int64_t>> &parents_e,
                             vector<std::bitset<LANE_LIMIT>> &seen, vector<std::bitset<LANE_LIMIT>> &visit,
                             vector<std::bitset<LANE_LIMIT>> &next) {
@@ -52,7 +52,7 @@ static void ShortestPathFunction(DataChunk &args, ExpressionState &state, Vector
 	auto &csr = duckpgq_state->GetCompleteCSR(info.csr_id, "shortestpath");
 	int64_t v_size = args.data[1].GetValue(0).GetValue<int64_t>();
 
-	auto *v = reinterpret_cast<int64_t *>(csr.v);
+	auto v = csr.Offsets();
 	vector<int64_t> &e = csr.e;
 	vector<int64_t> &edge_ids = csr.edge_ids;
 
@@ -488,7 +488,7 @@ BoundedInput ReadBoundedInput(DataChunk &args, ExpressionState &state, Vector &r
 	                    duckpgq_state,
 	                    info.csr_id,
 	                    v_size,
-	                    reinterpret_cast<int64_t *>(csr.v),
+	                    csr.Offsets(),
 	                    csr.e,
 	                    csr.edge_ids,
 	                    {},
