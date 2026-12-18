@@ -730,22 +730,26 @@ static void IterativeLengthBoundedFunction(DataChunk &args, ExpressionState &sta
 // Register functions
 //------------------------------------------------------------------------------
 void CoreScalarFunctions::RegisterShortestPathScalarFunction(ExtensionLoader &loader) {
-	loader.RegisterFunction(ScalarFunction(
+	ScalarFunction shortest_path(
 	    "shortestpath", {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT},
-	    LogicalType::LIST(LogicalType::BIGINT), ShortestPathFunction,
-	    IterativeLengthFunctionData::IterativeLengthBind));
-	loader.RegisterFunction(ScalarFunction("shortestpathbounded",
-	                                       {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::BIGINT,
-	                                        LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT},
-	                                       LogicalType::LIST(LogicalType::BIGINT), ShortestPathBoundedFunction,
-	                                       IterativeLengthFunctionData::IterativeLengthBind, nullptr,
-	                                       InitBoundedPathState));
-	loader.RegisterFunction(ScalarFunction("iterativelengthbounded",
-	                                       {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::BIGINT,
-	                                        LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT},
-	                                       LogicalType::BIGINT, IterativeLengthBoundedFunction,
-	                                       IterativeLengthFunctionData::IterativeLengthBind, nullptr,
-	                                       InitBoundedLengthState));
+	    LogicalType::LIST(LogicalType::BIGINT), ShortestPathFunction, IterativeLengthFunctionData::IterativeLengthBind);
+	ScalarFunction shortest_path_bounded("shortestpathbounded",
+	                                     {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::BIGINT,
+	                                      LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT},
+	                                     LogicalType::LIST(LogicalType::BIGINT), ShortestPathBoundedFunction,
+	                                     IterativeLengthFunctionData::IterativeLengthBind, nullptr, InitBoundedPathState);
+	ScalarFunction length_bounded("iterativelengthbounded",
+	                              {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT,
+	                               LogicalType::BIGINT, LogicalType::BIGINT},
+	                              LogicalType::BIGINT, IterativeLengthBoundedFunction,
+	                              IterativeLengthFunctionData::IterativeLengthBind, nullptr, InitBoundedLengthState);
+	// A CSR id that is not a CSR of the query, or buffers over the memory limit, are reported as an error.
+	shortest_path.SetFallible();
+	shortest_path_bounded.SetFallible();
+	length_bounded.SetFallible();
+	loader.RegisterFunction(shortest_path);
+	loader.RegisterFunction(shortest_path_bounded);
+	loader.RegisterFunction(length_bounded);
 }
 
 } // namespace duckdb

@@ -38,10 +38,10 @@ static void IterativeLength2Function(DataChunk &args, ExpressionState &state, Ve
 
 	auto duckpgq_state = GetDuckPGQState(info.context);
 
-	D_ASSERT(duckpgq_state->csr_list[info.csr_id]);
+	auto &csr = duckpgq_state->GetCompleteCSR(info.csr_id, "iterativelength2");
 	int64_t v_size = args.data[1].GetValue(0).GetValue<int64_t>();
-	auto v = duckpgq_state->csr_list[info.csr_id]->Offsets();
-	vector<int64_t> &e = duckpgq_state->csr_list[info.csr_id]->e;
+	auto v = csr.Offsets();
+	vector<int64_t> &e = csr.e;
 
 	// get src and dst vectors for searches
 	auto src_values = args.data[2].Values<int64_t>();
@@ -130,9 +130,12 @@ static void IterativeLength2Function(DataChunk &args, ExpressionState &state, Ve
 // Register functions
 //------------------------------------------------------------------------------
 void CoreScalarFunctions::RegisterIterativeLength2ScalarFunction(ExtensionLoader &loader) {
-	loader.RegisterFunction(ScalarFunction(
+	ScalarFunction function(
 	    "iterativelength2", {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT},
-	    LogicalType::BIGINT, IterativeLength2Function, IterativeLengthFunctionData::IterativeLengthBind));
+	    LogicalType::BIGINT, IterativeLength2Function, IterativeLengthFunctionData::IterativeLengthBind);
+	// A CSR id that is not a CSR of the query, or lanes over the memory limit, are reported as an error.
+	function.SetFallible();
+	loader.RegisterFunction(function);
 }
 
 } // namespace duckdb
