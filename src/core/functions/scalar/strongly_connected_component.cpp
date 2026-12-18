@@ -84,8 +84,7 @@ static void StronglyConnectedComponentFunction(DataChunk &args, ExpressionState 
 	{
 		std::lock_guard<std::mutex> guard(info.scc_lock);
 		if (!info.computed) {
-			ComputeStronglyConnectedComponents(state.GetContext(), csr.Offsets(), csr.e,
-			                                   vertex_count, info.component);
+			ComputeStronglyConnectedComponents(state.GetContext(), csr.Offsets(), csr.e, vertex_count, info.component);
 			info.computed = true;
 		}
 	}

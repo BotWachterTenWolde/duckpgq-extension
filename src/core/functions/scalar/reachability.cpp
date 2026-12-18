@@ -41,9 +41,9 @@ static idx_t InitialiseBfs(idx_t curr_batch, idx_t size, const VectorIterator<in
 	return i - curr_batch;
 }
 
-static bool BfsWithoutArrayVariant(bool exit_early, const CSR &csr, int64_t input_size, vector<std::bitset<LANE_LIMIT>> &seen,
-                                   vector<std::bitset<LANE_LIMIT>> &visit, vector<std::bitset<LANE_LIMIT>> &visit_next,
-                                   vector<int64_t> &visit_list) {
+static bool BfsWithoutArrayVariant(bool exit_early, const CSR &csr, int64_t input_size,
+                                   vector<std::bitset<LANE_LIMIT>> &seen, vector<std::bitset<LANE_LIMIT>> &visit,
+                                   vector<std::bitset<LANE_LIMIT>> &visit_next, vector<int64_t> &visit_list) {
 	for (int64_t i = 0; i < input_size; i++) {
 		if (!visit[i].any()) {
 			continue;
