@@ -188,12 +188,13 @@ SELECT hits_hub(0, range, range, 0.1) FROM range(3);
 ----
 Invalid Input Error: The max_iterations of hits must be constant.
 
-# The scores do not depend on the number of threads that built the CSR
+# The scores do not depend on the number of threads that built the CSR. The edge table spans several row groups,
+# so that the CSR is built by several threads and the order of a vertex's neighbours in it changes with the threads.
 statement ok
-CREATE TABLE v AS SELECT range AS id FROM range(5000);
+CREATE TABLE v AS SELECT range AS id FROM range(50000);
 
 statement ok
-CREATE TABLE e AS SELECT DISTINCT (range * 7919) % 5000 AS src, (range * 104729 + range // 3) % 5000 AS dst FROM range(50000);
+CREATE TABLE e AS SELECT DISTINCT (hash(range) % 50000)::BIGINT AS src, (hash(range + 2000000) % 50000)::BIGINT AS dst FROM range(2000000);
 
 statement ok
 CREATE PROPERTY GRAPH big VERTEX TABLES (v)
