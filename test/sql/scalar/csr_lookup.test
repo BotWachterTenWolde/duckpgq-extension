@@ -54,6 +54,12 @@ SELECT * FROM get_csr_w(99);
 ----
 Invalid Input Error: CSR not found. Is the graph populated?
 
+# The untyped cheapest_path_length reads the weight type of the CSR in its bind
+statement error
+SELECT cheapest_path_length(99, 2, 0, 1);
+----
+Invalid Input Error: CSR not found. Is the graph populated?
+
 # Edges need the vertex CSR of their id
 statement error
 SELECT create_csr_edge(99, 2, 1, 1, 0, 1, 0);

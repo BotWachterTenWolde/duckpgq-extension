@@ -421,8 +421,9 @@ CSR &DuckPGQState::FindCSR(int32_t id, const string &function_name) {
 		throw InvalidInputException("CSR not found. Is the graph populated?");
 	}
 	auto &csr = *csr_entry->second;
+	// create_csr_vertex enters a CSR into csr_list only once its vertices are built
 	if (!csr.initialized_v) {
-		throw InvalidInputException("Need to initialize CSR before running %s.", function_name);
+		throw InternalException("CSR %d read by %s has no vertices", id, function_name);
 	}
 	return csr;
 }
