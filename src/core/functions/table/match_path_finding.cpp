@@ -252,6 +252,13 @@ void PGQPathRowids::FlushRowids() {
 	rowids.clear();
 }
 
+vector<unique_ptr<ParsedExpression>> PGQPathRowids::TakeRowidColumns() {
+	D_ASSERT(IsFixedLength());
+	auto columns = std::move(rowids);
+	rowids.clear();
+	return columns;
+}
+
 unique_ptr<ParsedExpression> PGQPathRowids::TakeList() {
 	FlushRowids();
 	if (lists.size() == 1) {

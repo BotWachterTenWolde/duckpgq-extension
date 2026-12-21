@@ -25,14 +25,12 @@ public:
 	void AppendRowid(unique_ptr<ParsedExpression> rowid);
 	//! Appends the path list of a searched edge, which starts with the vertex appended last.
 	void AppendSearchedPath(unique_ptr<ParsedExpression> path);
-	//! Whether no edge of the path is searched, so that RowidColumns holds every element of the path.
+	//! Whether no edge of the path is searched, so that TakeRowidColumns gives every element of the path.
 	bool IsFixedLength() const {
 		return lists.empty();
 	}
-	//! The rowid columns of a fixed-length path.
-	vector<unique_ptr<ParsedExpression>> &RowidColumns() {
-		return rowids;
-	}
+	//! The rowid columns of a fixed-length path, in order; valid only when IsFixedLength.
+	vector<unique_ptr<ParsedExpression>> TakeRowidColumns();
 	//! The list of all rowids of the path.
 	unique_ptr<ParsedExpression> TakeList();
 

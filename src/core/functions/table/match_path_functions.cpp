@@ -116,7 +116,7 @@ void PGQMatchFunction::CheckNamedSubpath(SubPath &subpath, MatchExpression &orig
 		}
 		auto path_rowids = CreatePathRowids(subpath.path_list, pg_table, final_select_node, conditions, csrs);
 		if (path_rowids.IsFixedLength()) {
-			return PGQFixedLengthPathFunctionExpression(function_name, std::move(path_rowids.RowidColumns()));
+			return PGQFixedLengthPathFunctionExpression(function_name, path_rowids.TakeRowidColumns());
 		}
 		return PGQPathFunctionExpression(function_name, path_rowids.TakeList());
 	};
