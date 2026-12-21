@@ -430,7 +430,9 @@ endloop
 statement ok
 RESET threads;
 
-# The union-find forest counts against memory_limit, next to the CSR: on 4M vertices each takes 32 MB
+# The union-find forest counts against memory_limit, next to the CSR: on 4M vertices each takes 32 MB (30.5 MiB).
+# Under the limit of 64 MB (61.0 MiB) below, the CSR and the buffers of the query hold 35.2 MiB when the forest is
+# reserved, so the forest's reservation is the one that fails; without it the query completes at this limit.
 statement ok
 CREATE TABLE big_v AS SELECT range AS id FROM range(4000000);
 
