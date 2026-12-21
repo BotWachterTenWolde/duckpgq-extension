@@ -23,6 +23,7 @@ struct CoreTableFunctions {
 		RegisterLeidenTableFunction(loader);
 		RegisterLabelPropagationTableFunction(loader);
 		RegisterStronglyConnectedComponentTableFunction(loader);
+		RegisterTriangleCountTableFunction(loader);
 	}
 
 private:
@@ -44,6 +45,7 @@ private:
 	static void RegisterLabelPropagationTableFunction(ExtensionLoader &loader);
 	static void RegisterStronglyConnectedComponentTableFunction(ExtensionLoader &loader);
 	static void RegisterSummarizePropertyGraphTableFunction(ExtensionLoader &loader);
+	static void RegisterTriangleCountTableFunction(ExtensionLoader &loader);
 };
 
 } // namespace duckdb
