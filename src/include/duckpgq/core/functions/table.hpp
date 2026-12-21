@@ -18,7 +18,7 @@ struct CoreTableFunctions {
 		RegisterScanTableFunctions(loader);
 		RegisterSummarizePropertyGraphTableFunction(loader);
 		RegisterWeaklyConnectedComponentTableFunction(loader);
-		RegisterPageRankTableFunction(loader);
+		RegisterPageRankTableFunctions(loader);
 		RegisterHITSTableFunction(loader);
 		RegisterLeidenTableFunction(loader);
 		RegisterLabelPropagationTableFunction(loader);
@@ -38,7 +38,7 @@ private:
 	static void RegisterLocalClusteringCoefficientTableFunction(ExtensionLoader &loader);
 	static void RegisterScanTableFunctions(ExtensionLoader &loader);
 	static void RegisterWeaklyConnectedComponentTableFunction(ExtensionLoader &loader);
-	static void RegisterPageRankTableFunction(ExtensionLoader &loader);
+	static void RegisterPageRankTableFunctions(ExtensionLoader &loader);
 	static void RegisterHITSTableFunction(ExtensionLoader &loader);
 	static void RegisterLeidenTableFunction(ExtensionLoader &loader);
 	static void RegisterLabelPropagationTableFunction(ExtensionLoader &loader);

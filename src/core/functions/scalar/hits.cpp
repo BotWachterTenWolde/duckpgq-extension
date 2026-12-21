@@ -135,7 +135,7 @@ const vector<HITSScores> &GetHITSScores(ExpressionState &state) {
 	auto &info = func_expr.BindInfo()->Cast<HITSFunctionData>();
 	auto &context = state.GetContext();
 	return ComputeCSRVertexValues<HITSScores>(
-	    context, info.csr_id, info.SlotName(),
+	    context, info.csr_id, "hits", info.SlotName(),
 	    [&](const int64_t *v, const vector<int64_t> &e, idx_t vertex_count, vector<HITSScores> &scores) {
 		    if (vertex_count == 0) {
 			    return;
