@@ -22,10 +22,11 @@ struct CoreScalarFunctions {
 		RegisterReachabilityScalarFunction(loader);
 		RegisterShortestPathScalarFunction(loader);
 		RegisterWeaklyConnectedComponentScalarFunction(loader);
-		RegisterPageRankScalarFunction(loader);
+		RegisterPageRankScalarFunctions(loader);
 		RegisterLeidenScalarFunction(loader);
 		RegisterLabelPropagationScalarFunction(loader);
 		RegisterStronglyConnectedComponentScalarFunction(loader);
+		RegisterTriangleCountScalarFunction(loader);
 	}
 
 private:
@@ -46,10 +47,11 @@ private:
 	static void RegisterReachabilityScalarFunction(ExtensionLoader &loader);
 	static void RegisterShortestPathScalarFunction(ExtensionLoader &loader);
 	static void RegisterWeaklyConnectedComponentScalarFunction(ExtensionLoader &loader);
-	static void RegisterPageRankScalarFunction(ExtensionLoader &loader);
+	static void RegisterPageRankScalarFunctions(ExtensionLoader &loader);
 	static void RegisterLeidenScalarFunction(ExtensionLoader &loader);
 	static void RegisterLabelPropagationScalarFunction(ExtensionLoader &loader);
 	static void RegisterStronglyConnectedComponentScalarFunction(ExtensionLoader &loader);
+	static void RegisterTriangleCountScalarFunction(ExtensionLoader &loader);
 };
 
 } // namespace duckdb

@@ -23,6 +23,7 @@ set(EXTENSION_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/match_path_functions.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_path_modes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_property_refs.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/match_repeated_vertex.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_vertex_elimination.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_zero_length.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/pagerank.cpp
@@ -30,6 +31,7 @@ set(EXTENSION_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/single_source_cheapest_path.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/strongly_connected_component.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/summarize_property_graph.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/triangle_count.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/weakly_connected_component.cpp
     ${EXTENSION_SOURCES}
     PARENT_SCOPE)
