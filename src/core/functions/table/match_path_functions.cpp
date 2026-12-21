@@ -1,6 +1,7 @@
 #include "duckpgq/core/functions/table/match.hpp"
 #include "duckpgq/core/functions/table/match_cheapest_path.hpp"
 #include "duckpgq/core/functions/table/match_element_rewrite.hpp"
+#include "duckpgq/core/functions/table/match_path_finding.hpp"
 
 #include "duckpgq/parser/subpath_element.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -93,9 +94,8 @@ void PGQMatchFunction::CheckNamedSubpath(SubPath &subpath, MatchExpression &orig
 		if (function_name == PGQ_PATH_COST_FUNCTION) {
 			throw BinderException("path_cost(%s) requires an ANY CHEAPEST path pattern", subpath.path_variable);
 		}
-		return PGQPathFunctionExpression(function_name,
-		                                 CreatePathFindingFunction(subpath.path_list, pg_table, subpath.path_variable,
-		                                                           final_select_node, conditions, csrs));
+		auto path_rowids = CreatePathRowids(subpath.path_list, pg_table, final_select_node, conditions, csrs);
+		return PGQPathFunctionExpression(function_name, path_rowids.TakeList());
 	};
 	if (PGQIsCheapestPath(subpath.path_list)) {
 		// The search of ANY CHEAPEST computes the cost of the cheapest walk, not the walk itself.

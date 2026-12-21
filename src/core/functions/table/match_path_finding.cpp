@@ -9,6 +9,7 @@
 #include "duckpgq_state.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
@@ -217,20 +218,87 @@ PGQShortestPathCTE(CreatePropertyGraphInfo &pg_table, SubPath *edge_subpath, Pat
 	return cte_info;
 }
 
-unique_ptr<ParsedExpression>
-PGQMatchFunction::CreatePathFindingFunction(vector<unique_ptr<PathReference>> &path_list,
-                                            CreatePropertyGraphInfo &pg_table, const string &path_variable,
-                                            unique_ptr<SelectNode> &final_select_node,
-                                            vector<unique_ptr<ParsedExpression>> &conditions, PathFindingCSRs &csrs) {
-	// This method will return a SubqueryRef of a list of rowids
-	// For every vertex and edge element, we add the rowid to the list using
-	// list_append, or list_prepend The difficulty is that there may be a
-	// (un)bounded path pattern at some point in the query This is computed using
-	// the shortestpath() UDF and returns a list. This list will be part of the
-	// full list of element rowids, using list_concat. For now we will only
-	// support returning rowids
+unique_ptr<ParsedExpression> PGQRowidList(vector<unique_ptr<ParsedExpression>> rowids) {
+	const auto empty = rowids.empty();
+	auto list = make_uniq<FunctionExpression>("list_value", std::move(rowids));
+	if (empty) {
+		return make_uniq<CastExpression>(LogicalType::LIST(LogicalType::BIGINT), std::move(list));
+	}
+	return std::move(list);
+}
 
-	unique_ptr<ParsedExpression> final_list;
+void PGQPathRowids::AppendRowid(unique_ptr<ParsedExpression> rowid) {
+	rowids.push_back(std::move(rowid));
+}
+
+void PGQPathRowids::AppendSearchedPath(unique_ptr<ParsedExpression> path) {
+	// The path list repeats the vertex before the searched edge, which ends the rowids or the previous list.
+	if (rowids.empty()) {
+		vector<unique_ptr<ParsedExpression>> pop_front_children;
+		pop_front_children.push_back(std::move(path));
+		lists.push_back(make_uniq<FunctionExpression>("array_pop_front", std::move(pop_front_children)));
+		return;
+	}
+	rowids.pop_back();
+	FlushRowids();
+	lists.push_back(std::move(path));
+}
+
+void PGQPathRowids::FlushRowids() {
+	if (rowids.empty()) {
+		return;
+	}
+	lists.push_back(PGQRowidList(std::move(rowids)));
+	rowids.clear();
+}
+
+unique_ptr<ParsedExpression> PGQPathRowids::TakeList() {
+	FlushRowids();
+	if (lists.size() == 1) {
+		auto list = std::move(lists[0]);
+		lists.clear();
+		return list;
+	}
+	return make_uniq<FunctionExpression>("list_concat", std::move(lists));
+}
+
+// The name of the shortest-path CTE of the searched edge [edge_binding], which joins the vertices before and after it.
+// Every searched edge of a path gets its own CTE; a second call for the same path (element_id and path_length of one
+// path, say) reuses it.
+static string PGQShortestPathCTEName(PathFindingCSRs &csrs, unique_ptr<SelectNode> &final_select_node,
+                                     CreatePropertyGraphInfo &pg_table, SubPath *edge_subpath,
+                                     const string &edge_binding, PathElement *previous_vertex_element,
+                                     PathElement *next_vertex_element,
+                                     vector<unique_ptr<ParsedExpression>> &path_finding_conditions,
+                                     const PathFindingCSR &csr, vector<unique_ptr<ParsedExpression>> &conditions) {
+	auto shortest_path_entry = csrs.shortest_path_ctes.find(edge_binding);
+	if (shortest_path_entry != csrs.shortest_path_ctes.end()) {
+		return shortest_path_entry->second;
+	}
+	const auto shortest_path_idx = csrs.shortest_path_ctes.size();
+	auto shortest_path_cte_name =
+	    shortest_path_idx == 0 ? string("shortest_path_cte") : "shortest_path_cte" + std::to_string(shortest_path_idx);
+	csrs.shortest_path_ctes[edge_binding] = shortest_path_cte_name;
+	final_select_node->cte_map.map[Identifier(shortest_path_cte_name)] = PGQShortestPathCTE(
+	    pg_table, edge_subpath, previous_vertex_element, next_vertex_element, path_finding_conditions, csr);
+	path_finding_conditions.clear();
+	PGQAppendCrossJoin(final_select_node->from_table, DuckPGQSQL::ParseFromTableRef(shortest_path_cte_name));
+
+	conditions.push_back(make_uniq<ComparisonExpression>(
+	    ExpressionType::COMPARE_EQUAL, CreateColumnRefExpression(string("src_rowid"), shortest_path_cte_name),
+	    CreateColumnRefExpression(string("rowid"), previous_vertex_element->variable_binding)));
+	conditions.push_back(make_uniq<ComparisonExpression>(
+	    ExpressionType::COMPARE_EQUAL, CreateColumnRefExpression(string("dst_rowid"), shortest_path_cte_name),
+	    CreateColumnRefExpression(string("rowid"), next_vertex_element->variable_binding)));
+	return shortest_path_cte_name;
+}
+
+PGQPathRowids PGQMatchFunction::CreatePathRowids(vector<unique_ptr<PathReference>> &path_list,
+                                                 CreatePropertyGraphInfo &pg_table,
+                                                 unique_ptr<SelectNode> &final_select_node,
+                                                 vector<unique_ptr<ParsedExpression>> &conditions,
+                                                 PathFindingCSRs &csrs) {
+	PGQPathRowids path_rowids;
 	vector<unique_ptr<ParsedExpression>> path_finding_conditions;
 	auto previous_vertex_element = GetPathElement(path_list[0]);
 	SubPath *previous_vertex_subpath = nullptr; // NOLINT
@@ -241,6 +309,7 @@ PGQMatchFunction::CreatePathFindingFunction(vector<unique_ptr<PathReference>> &p
 		previous_vertex_subpath = reinterpret_cast<SubPath *>(path_list[0].get());
 		previous_vertex_element = GetPathElement(previous_vertex_subpath->path_list[0]);
 	}
+	path_rowids.AppendRowid(CreateColumnRefExpression(string("rowid"), previous_vertex_element->variable_binding));
 
 	for (idx_t idx_i = 1; idx_i < path_list.size(); idx_i = idx_i + 2) {
 		auto next_vertex_element = GetPathElement(path_list[idx_i + 1]);
@@ -275,48 +344,10 @@ PGQMatchFunction::CreatePathFindingFunction(vector<unique_ptr<PathReference>> &p
 				    edge_element->variable_binding,
 				    reversed ? previous_vertex_element->variable_binding : next_vertex_element->variable_binding,
 				    *edge_subpath);
-				// Every quantified edge of the path gets its own shortest-path CTE; a second call for the same path
-				// (element_id and path_length of one path, say) reuses it.
-				auto shortest_path_entry = csrs.shortest_path_ctes.find(edge_element->variable_binding);
-				string shortest_path_cte_name;
-				if (shortest_path_entry != csrs.shortest_path_ctes.end()) {
-					shortest_path_cte_name = shortest_path_entry->second;
-				} else {
-					const auto shortest_path_idx = csrs.shortest_path_ctes.size();
-					shortest_path_cte_name = shortest_path_idx == 0
-					                             ? string("shortest_path_cte")
-					                             : "shortest_path_cte" + std::to_string(shortest_path_idx);
-					csrs.shortest_path_ctes[edge_element->variable_binding] = shortest_path_cte_name;
-					final_select_node->cte_map.map[Identifier(shortest_path_cte_name)] =
-					    PGQShortestPathCTE(pg_table, edge_subpath, previous_vertex_element, next_vertex_element,
-					                       path_finding_conditions, csr);
-					path_finding_conditions.clear();
-					PGQAppendCrossJoin(final_select_node->from_table,
-					                   DuckPGQSQL::ParseFromTableRef(shortest_path_cte_name));
-
-					conditions.push_back(make_uniq<ComparisonExpression>(
-					    ExpressionType::COMPARE_EQUAL,
-					    CreateColumnRefExpression(string("src_rowid"), shortest_path_cte_name),
-					    CreateColumnRefExpression(string("rowid"), previous_vertex_element->variable_binding)));
-					conditions.push_back(make_uniq<ComparisonExpression>(
-					    ExpressionType::COMPARE_EQUAL,
-					    CreateColumnRefExpression(string("dst_rowid"), shortest_path_cte_name),
-					    CreateColumnRefExpression(string("rowid"), next_vertex_element->variable_binding)));
-				}
-				auto shortest_path_ref = CreateColumnRefExpression(string("path"), shortest_path_cte_name);
-				if (!final_list) {
-					final_list = std::move(shortest_path_ref);
-				} else {
-					auto pop_front_shortest_path_children = vector<unique_ptr<ParsedExpression>>();
-					pop_front_shortest_path_children.push_back(std::move(shortest_path_ref));
-					auto pop_front =
-					    make_uniq<FunctionExpression>("array_pop_front", std::move(pop_front_shortest_path_children));
-
-					auto final_list_children = vector<unique_ptr<ParsedExpression>>();
-					final_list_children.push_back(std::move(final_list));
-					final_list_children.push_back(std::move(pop_front));
-					final_list = make_uniq<FunctionExpression>("list_concat", std::move(final_list_children));
-				}
+				const auto shortest_path_cte_name = PGQShortestPathCTEName(
+				    csrs, final_select_node, pg_table, edge_subpath, edge_element->variable_binding,
+				    previous_vertex_element, next_vertex_element, path_finding_conditions, csr, conditions);
+				path_rowids.AppendSearchedPath(CreateColumnRefExpression(string("path"), shortest_path_cte_name));
 				// Set next vertex to be previous
 				previous_vertex_element = next_vertex_element;
 				previous_vertex_subpath = next_vertex_subpath;
@@ -332,41 +363,17 @@ PGQMatchFunction::CreatePathFindingFunction(vector<unique_ptr<PathReference>> &p
 			edge_element = GetPathElement(edge_subpath->path_list[0]);
 			if (edge_subpath->upper == 0) {
 				// {0,0} traverses no edge: the path stays at the previous vertex, which is also the next one.
-				if (!final_list) {
-					auto single_vertex_children = vector<unique_ptr<ParsedExpression>>();
-					single_vertex_children.push_back(
-					    CreateColumnRefExpression(string("rowid"), previous_vertex_element->variable_binding));
-					final_list = make_uniq<FunctionExpression>("list_value", std::move(single_vertex_children));
-				}
 				previous_vertex_element = next_vertex_element;
 				previous_vertex_subpath = next_vertex_subpath;
 				continue;
 			}
 		}
-		auto previous_rowid = CreateColumnRefExpression(string("rowid"), previous_vertex_element->variable_binding);
-		auto edge_rowid = CreateColumnRefExpression(string("rowid"), edge_element->variable_binding);
-		auto next_rowid = CreateColumnRefExpression(string("rowid"), next_vertex_element->variable_binding);
-		auto starting_list_children = vector<unique_ptr<ParsedExpression>>();
-
-		if (!final_list) {
-			starting_list_children.push_back(std::move(previous_rowid));
-			starting_list_children.push_back(std::move(edge_rowid));
-			starting_list_children.push_back(std::move(next_rowid));
-			final_list = make_uniq<FunctionExpression>("list_value", std::move(starting_list_children));
-		} else {
-			starting_list_children.push_back(std::move(edge_rowid));
-			starting_list_children.push_back(std::move(next_rowid));
-			auto next_elements_list = make_uniq<FunctionExpression>("list_value", std::move(starting_list_children));
-			auto final_list_children = vector<unique_ptr<ParsedExpression>>();
-			final_list_children.push_back(std::move(final_list));
-			final_list_children.push_back(std::move(next_elements_list));
-			final_list = make_uniq<FunctionExpression>("list_concat", std::move(final_list_children));
-		}
+		path_rowids.AppendRowid(CreateColumnRefExpression(string("rowid"), edge_element->variable_binding));
+		path_rowids.AppendRowid(CreateColumnRefExpression(string("rowid"), next_vertex_element->variable_binding));
 		previous_vertex_element = next_vertex_element;
 		previous_vertex_subpath = next_vertex_subpath;
 	}
-
-	return final_list;
+	return path_rowids;
 }
 
 void PGQMatchFunction::AddPathFinding(unique_ptr<SelectNode> &select_node,
