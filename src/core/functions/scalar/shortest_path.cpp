@@ -24,8 +24,8 @@ public:
 	    : v_size(v_size_p), v(csr.Offsets()), e(csr.e), edge_ids(csr.edge_ids), memory(context), result(result_p),
 	      result_writer(FlatVector::ScatterWriter<list_entry_t>(result_p)) {
 		auto size = NumericCast<idx_t>(v_size);
-		memory.Reserve<LaneSet>(3 * size);
-		memory.Reserve<int64_t>(2 * size * LANE_LIMIT);
+		memory.Reserve<LaneSet>(3 * v_size);
+		memory.Reserve<int64_t>(2 * v_size * LANE_LIMIT);
 		seen.resize(size);
 		visit.resize(size);
 		next.resize(size);
