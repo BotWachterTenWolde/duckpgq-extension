@@ -142,7 +142,9 @@ what the syntax decides; anything that needs the catalog or the graph is checked
   once and zero times (`PGQExpandZeroOrOneEdges`, after the label disjunctions) and binds the variable of a `{0,0}`
   edge to nulls (`PGQBindZeroLengthEdges`). `match_repeated_vertex.cpp` gives the vertex after a quantified edge
   that returns to the same variable, `(a)-[e]->{1,5}(a)`, a generated variable equal to it on the rowid
-  (`PGQSeparateRepeatedPathEndpoints`), so that path finding sees two endpoints. The path functions of a path
+  (`PGQSeparateRepeatedPathEndpoints`), so that path finding sees two endpoints. `match_endpoint_conditions.cpp`
+  moves the conditions of the `WHERE` after the pattern that restrict an endpoint of a searched edge into its
+  shortest-path CTE (`PGQTakeEndpointConditions`). The path functions of a path
   variable are translated in `match_path_functions.cpp` (`CheckNamedSubpath`). `match_path_finding_operator.cpp`
   holds what the path-finding operator adds behind `duckpgq_path_finding_operator`: `PlanPathFindingOperator` takes
   a quantified edge out of the SQL translation, and `FinishPathFindingOperator` wraps the translated MATCH in the

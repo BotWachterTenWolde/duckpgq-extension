@@ -280,8 +280,9 @@ public:
 	                           PathFindingCSRs &csrs, PathFindingOperatorPlan &operator_plan);
 
 	//! The rowids of the elements of the named path [path_list]; adds the shortest-path CTEs of its searched edges to
-	//! final_select_node.
-	static PGQPathRowids CreatePathRowids(vector<unique_ptr<PathReference>> &path_list,
+	//! final_select_node, and moves the conditions of the WHERE of original_ref that restrict only the endpoints of a
+	//! searched edge into its CTE.
+	static PGQPathRowids CreatePathRowids(vector<unique_ptr<PathReference>> &path_list, MatchExpression &original_ref,
 	                                      CreatePropertyGraphInfo &pg_table, unique_ptr<SelectNode> &final_select_node,
 	                                      vector<unique_ptr<ParsedExpression>> &conditions, PathFindingCSRs &csrs);
 

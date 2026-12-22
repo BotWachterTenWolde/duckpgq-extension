@@ -3,6 +3,7 @@
 #include "duckpgq/core/functions/table/match_cheapest_path.hpp"
 #include "duckpgq/core/functions/table/match_edge_joins.hpp"
 #include "duckpgq/core/functions/table/match_element_labels.hpp"
+#include "duckpgq/core/functions/table/match_endpoint_conditions.hpp"
 #include "duckpgq/core/utils/compressed_sparse_row.hpp"
 #include "duckpgq/core/utils/duckpgq_sql.hpp"
 #include "duckpgq/core/utils/duckpgq_utils.hpp"
@@ -283,7 +284,7 @@ static string PGQShortestPathCTEName(PathFindingCSRs &csrs, unique_ptr<SelectNod
 	}
 	const auto shortest_path_idx = csrs.shortest_path_ctes.size();
 	auto shortest_path_cte_name =
-	    shortest_path_idx == 0 ? string("shortest_path_cte") : "shortest_path_cte" + std::to_string(shortest_path_idx);
+	    PGQ_SHORTEST_PATH_CTE + (shortest_path_idx == 0 ? string() : std::to_string(shortest_path_idx));
 	csrs.shortest_path_ctes[edge_binding] = shortest_path_cte_name;
 	final_select_node->cte_map.map[Identifier(shortest_path_cte_name)] = PGQShortestPathCTE(
 	    pg_table, edge_subpath, previous_vertex_element, next_vertex_element, path_finding_conditions, csr);
@@ -299,12 +300,13 @@ static string PGQShortestPathCTEName(PathFindingCSRs &csrs, unique_ptr<SelectNod
 }
 
 // Appends the path along the searched edge edge_subpath, which its shortest-path CTE computes, to path_rowids. The CTE
-// takes over the WHERE of the vertex patterns around the edge, whose subpaths are null when they have none.
+// takes over the WHERE of the vertex patterns around the edge, whose subpaths are null when they have none, and what
+// the WHERE of original_ref says about these vertices alone.
 static void PGQAppendSearchedEdge(PGQPathRowids &path_rowids, SubPath &edge_subpath,
                                   const PathElement &previous_vertex_element,
                                   optional_ptr<SubPath> previous_vertex_subpath, const PathElement &next_vertex_element,
-                                  optional_ptr<SubPath> next_vertex_subpath, CreatePropertyGraphInfo &pg_table,
-                                  unique_ptr<SelectNode> &final_select_node,
+                                  optional_ptr<SubPath> next_vertex_subpath, MatchExpression &original_ref,
+                                  CreatePropertyGraphInfo &pg_table, unique_ptr<SelectNode> &final_select_node,
                                   vector<unique_ptr<ParsedExpression>> &conditions, PathFindingCSRs &csrs) {
 	vector<unique_ptr<ParsedExpression>> path_finding_conditions;
 	if (previous_vertex_subpath && previous_vertex_subpath->where_clause) {
@@ -317,6 +319,9 @@ static void PGQAppendSearchedEdge(PGQPathRowids &path_rowids, SubPath &edge_subp
 	if (edge_element->match_type == PGQMatchType::MATCH_EDGE_LEFT_RIGHT) {
 		throw NotImplementedException("Cannot do shortest path for edge type %s", "MATCH_EDGE_LEFT_RIGHT");
 	}
+	PGQTakeEndpointConditions(csrs.context, original_ref, pg_table, previous_vertex_element.variable_binding,
+	                          edge_element->variable_binding, next_vertex_element.variable_binding,
+	                          path_finding_conditions);
 	// A left-pointing edge is searched from the next vertex to the previous one, as in AddPathFinding.
 	const bool reversed = edge_element->match_type == PGQMatchType::MATCH_EDGE_LEFT;
 	const auto &csr = PGQMatchFunction::GetPathFindingCSR(
@@ -332,7 +337,7 @@ static void PGQAppendSearchedEdge(PGQPathRowids &path_rowids, SubPath &edge_subp
 }
 
 PGQPathRowids PGQMatchFunction::CreatePathRowids(vector<unique_ptr<PathReference>> &path_list,
-                                                 CreatePropertyGraphInfo &pg_table,
+                                                 MatchExpression &original_ref, CreatePropertyGraphInfo &pg_table,
                                                  unique_ptr<SelectNode> &final_select_node,
                                                  vector<unique_ptr<ParsedExpression>> &conditions,
                                                  PathFindingCSRs &csrs) {
@@ -361,8 +366,8 @@ PGQPathRowids PGQMatchFunction::CreatePathRowids(vector<unique_ptr<PathReference
 			auto edge_subpath = reinterpret_cast<SubPath *>(path_list[idx_i].get());
 			if (edge_subpath->upper > 1) {
 				PGQAppendSearchedEdge(path_rowids, *edge_subpath, *previous_vertex_element, previous_vertex_subpath,
-				                      *next_vertex_element, next_vertex_subpath, pg_table, final_select_node,
-				                      conditions, csrs);
+				                      *next_vertex_element, next_vertex_subpath, original_ref, pg_table,
+				                      final_select_node, conditions, csrs);
 				// Set next vertex to be previous
 				previous_vertex_element = next_vertex_element;
 				previous_vertex_subpath = next_vertex_subpath;
