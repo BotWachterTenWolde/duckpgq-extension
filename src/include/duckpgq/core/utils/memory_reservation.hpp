@@ -16,10 +16,11 @@
 namespace duckdb {
 
 //! The bytes DuckPGQ has reserved in a database, over all its connections. None of them can be evicted, so a request
-//! that does not fit under memory_limit next to them can never succeed. Reserve() rejects it before it reaches the
-//! buffer manager, which counts a request as used memory while it evicts blocks for it: until it gives up, the
-//! allocations of every other query would fail, and the blocks would be evicted for nothing. Thread safe. One object
-//! per database, kept in its object cache; it must not be used after the database is gone.
+//! that does not fit under memory_limit next to them is rejected before it reaches the buffer manager, which counts a
+//! request as used memory while it evicts blocks for it: until it gives up, the allocations of every other query would
+//! fail, and the blocks would be evicted for nothing. The sum includes requests the buffer manager is still evicting
+//! blocks for, so a request can be rejected because of one that fails afterwards. Thread safe. One object per
+//! database, kept in its object cache; it must not be used after the database is gone.
 class DuckPGQReservedMemory : public ObjectCacheEntry {
 public:
 	explicit DuckPGQReservedMemory(DatabaseInstance &db);
@@ -28,6 +29,9 @@ public:
 
 	//! Reserves bytes with the buffer manager; throws OutOfMemoryException if they do not fit under memory_limit.
 	void Reserve(idx_t bytes);
+	//! Counts bytes that are in use already: reserves them if they fit, and otherwise counts them beyond memory_limit.
+	void Account(idx_t bytes);
+	//! Returns bytes counted by Reserve() or Account().
 	void Free(idx_t bytes);
 
 	static string ObjectType() {

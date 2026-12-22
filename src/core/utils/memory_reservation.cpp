@@ -2,6 +2,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/storage/buffer/buffer_pool.hpp"
 
 namespace duckdb {
 
@@ -29,6 +30,15 @@ void DuckPGQReservedMemory::Reserve(idx_t bytes) {
 	} catch (...) {
 		reserved -= bytes;
 		throw;
+	}
+}
+
+void DuckPGQReservedMemory::Account(idx_t bytes) {
+	try {
+		Reserve(bytes);
+	} catch (const OutOfMemoryException &) {
+		reserved += bytes;
+		buffer_manager.GetBufferPool().UpdateUsedMemory(MemoryTag::EXTENSION, NumericCast<int64_t>(bytes));
 	}
 }
 
