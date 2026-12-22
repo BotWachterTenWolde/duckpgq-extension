@@ -189,6 +189,23 @@ SELECT count(*) FROM GRAPH_TABLE (h MATCH (a:Node WHERE a.id = 2)-[x:Link]-(b:No
 ----
 7
 
+# An edge table listed twice under different labels holds different elements, as in ALL_DIFFERENT, so the self-loop of 1
+# can be taken once under each label.
+statement ok
+CREATE PROPERTY GRAPH twice VERTEX TABLES (node LABEL Node)
+EDGE TABLES (link AS l1 SOURCE KEY (src) REFERENCES node (id) DESTINATION KEY (dst) REFERENCES node (id) LABEL L1,
+             link AS l2 SOURCE KEY (src) REFERENCES node (id) DESTINATION KEY (dst) REFERENCES node (id) LABEL L2);
+
+query II rowsort
+FROM GRAPH_TABLE (twice MATCH TRAIL (a:Node WHERE a.id = 1)-[x:L1]->(b:Node)-[y:L2]->(c:Node)
+  COLUMNS (b.id AS b, c.id AS c));
+----
+1	1
+1	2
+1	2
+2	3
+2	3
+
 # ANY SHORTEST TRAIL is the shortest among the trails. Between different vertices that is the shortest walk.
 query II rowsort
 FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST TRAIL (a:Person WHERE a.id = 1)-[k:Knows]->+(b:Person)

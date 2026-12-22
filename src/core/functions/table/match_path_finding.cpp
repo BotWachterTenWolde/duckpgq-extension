@@ -386,14 +386,12 @@ PGQPathRowids PGQMatchFunction::CreatePathRowids(vector<unique_ptr<PathReference
 	return path_rowids;
 }
 
-void PGQMatchFunction::AddPathFinding(unique_ptr<SelectNode> &select_node,
-                                      vector<unique_ptr<ParsedExpression>> &conditions, const string &prev_binding,
-                                      const string &edge_binding, const string &next_binding,
-                                      const shared_ptr<PropertyGraphTable> &prev_table,
-                                      const shared_ptr<PropertyGraphTable> &next_table,
-                                      const shared_ptr<PropertyGraphTable> &edge_table,
-                                      CreatePropertyGraphInfo &pg_table, SubPath *subpath, PGQMatchType edge_type,
-                                      VertexJoinMap &vertex_joins, PathFindingCSRs &csrs) {
+void PGQMatchFunction::AddPathFinding(
+    unique_ptr<SelectNode> &select_node, vector<unique_ptr<ParsedExpression>> &conditions, const string &prev_binding,
+    const string &edge_binding, const string &next_binding, const shared_ptr<PropertyGraphTable> &prev_table,
+    const shared_ptr<PropertyGraphTable> &next_table, const shared_ptr<PropertyGraphTable> &edge_table,
+    CreatePropertyGraphInfo &pg_table, SubPath *subpath, PGQMatchType edge_type, VertexJoinMap &vertex_joins,
+    PathFindingCSRs &csrs, PathFindingOperatorPlan &operator_plan) {
 	// Path-finding needs the endpoint tables for their row ids and the CSR; never eliminate them.
 	vertex_joins.MarkRequired(prev_binding);
 	vertex_joins.MarkRequired(next_binding);
@@ -408,16 +406,19 @@ void PGQMatchFunction::AddPathFinding(unique_ptr<SelectNode> &select_node,
 		                                                   edge_binding, next_binding, *subpath)));
 		return;
 	}
+	if (csrs.path_relations.find(edge_binding) != csrs.path_relations.end()) {
+		// The relation that provides the path of this edge already applies the quantifier to it.
+		return;
+	}
+	if (PlanPathFindingOperator(prev_binding, next_binding, edge_table, pg_table, *subpath, edge_type, operator_plan)) {
+		return;
+	}
 	// (prev)<-[e]-(next) is (next)-[e]->(prev): search the directed CSR from next to prev.
 	const bool reversed = edge_type == PGQMatchType::MATCH_EDGE_LEFT;
 	const auto &src_binding = reversed ? next_binding : prev_binding;
 	const auto &dst_binding = reversed ? prev_binding : next_binding;
 	const auto &src_table = reversed ? next_table : prev_table;
 	const auto &dst_table = reversed ? prev_table : next_table;
-	if (csrs.path_relations.find(edge_binding) != csrs.path_relations.end()) {
-		// The relation that provides the path of this edge already applies the quantifier to it.
-		return;
-	}
 	//! START
 	//! FROM (SELECT count(cte<n>.temp) * 0 as temp from cte<n>) __x<n>
 	auto &csr = GetPathFindingCSR(csrs, select_node, edge_table, edge_type != PGQMatchType::MATCH_EDGE_ANY, src_binding,

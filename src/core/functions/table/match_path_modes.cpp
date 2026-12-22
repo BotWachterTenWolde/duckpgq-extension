@@ -1,6 +1,7 @@
 #include "duckpgq/core/functions/table/match_path_modes.hpp"
 #include "duckpgq/core/functions/table/match_cheapest_path.hpp"
 #include "duckpgq/core/functions/table/match_element_labels.hpp"
+#include "duckpgq/core/functions/table/match_element_predicates.hpp"
 #include "duckpgq/core/functions/table/match_path_finding.hpp"
 
 #include "duckpgq/core/utils/compressed_sparse_row.hpp"
@@ -94,10 +95,9 @@ ModeElement GetModeElement(PathReference &path_reference, PGQPathMode mode) {
 	return ModeElement {subpath.path_list[0]->Cast<PathElement>(), &subpath};
 }
 
-bool SameTable(CreatePropertyGraphInfo &pg_table, const PathElement &left, const PathElement &right) {
-	auto left_table = PGQMatchFunction::FindGraphTable(left.label, pg_table);
-	auto right_table = PGQMatchFunction::FindGraphTable(right.label, pg_table);
-	return left_table->SameTableIdentity(*right_table);
+bool SameElementTable(CreatePropertyGraphInfo &pg_table, const PathElement &left, const PathElement &right) {
+	return PGQSameElementTable(*PGQMatchFunction::FindGraphTable(left.label, pg_table),
+	                           *PGQMatchFunction::FindGraphTable(right.label, pg_table));
 }
 
 void AddRowidsDiffer(PathModeContext &context, const string &left, const string &right) {
@@ -115,7 +115,7 @@ void AddFixedPathConditions(PathModeContext &context, const vector<ModeElement> 
 			for (idx_t j = i + 1; j < edges.size(); j++) {
 				auto &left = edges[i].element.get();
 				auto &right = edges[j].element.get();
-				if (!SameTable(context.pg_table, left, right)) {
+				if (!SameElementTable(context.pg_table, left, right)) {
 					continue;
 				}
 				// A directed or undirected edge binds the rowid of its stored row; <-[k]-> joins two copies of the
@@ -141,7 +141,7 @@ void AddFixedPathConditions(PathModeContext &context, const vector<ModeElement> 
 			}
 			auto &left = vertices[i].element.get();
 			auto &right = vertices[j].element.get();
-			if (!SameTable(context.pg_table, left, right)) {
+			if (!SameElementTable(context.pg_table, left, right)) {
 				continue;
 			}
 			context.vertex_joins.MarkRequired(left.variable_binding);
@@ -280,17 +280,18 @@ void ApplyQuantifiedEdgeMode(PathModeContext &context, ModeElement &from, ModeEl
 	}
 	context.vertex_joins.MarkRequired(from_binding);
 	context.vertex_joins.MarkRequired(to_binding);
+	auto from_table = PGQMatchFunction::FindGraphTable(from.element.get().label, context.pg_table);
+	auto to_table = PGQMatchFunction::FindGraphTable(to.element.get().label, context.pg_table);
 	if (context.shortest && ShortestWalkSatisfiesMode(context.mode, edge_element, edge_subpath)) {
+		// The search numbers the vertices by the rows of their table, whatever label the table is listed under.
 		if (context.mode == PGQPathMode::ACYCLIC && edge_subpath.lower == 1 &&
-		    SameTable(context.pg_table, from.element, to.element)) {
+		    from_table->SameTableIdentity(*to_table)) {
 			AddRowidsDiffer(context, from_binding, to_binding);
 		}
 		return;
 	}
 
 	auto edge_table = PGQMatchFunction::FindGraphTable(edge_element.label, context.pg_table);
-	auto from_table = PGQMatchFunction::FindGraphTable(from.element.get().label, context.pg_table);
-	auto to_table = PGQMatchFunction::FindGraphTable(to.element.get().label, context.pg_table);
 	if (!edge_table->source_pg_table || !edge_table->destination_pg_table ||
 	    !edge_table->source_pg_table->SameTableIdentity(*edge_table->destination_pg_table)) {
 		throw NotImplementedException("The path mode %s is not supported yet on the quantified edge pattern %s, whose "

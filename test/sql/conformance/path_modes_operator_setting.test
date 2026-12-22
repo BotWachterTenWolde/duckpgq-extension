@@ -1,0 +1,120 @@
+# name: test/sql/conformance/path_modes_operator_setting.test
+# description: 10.5 <path pattern prefix>: the path modes give the same rows with duckpgq_path_finding_operator on as off (G011 to G013)
+# group: [conformance]
+
+require duckpgq
+
+statement ok
+SET active_grammar_extensions = ['duckpgq'];
+
+# The key of a person is its row id, so that vertices(p) reads the same with the setting on and off. 0 reaches 3 through
+# 1 and through 2, and 3 -> 4 -> 0 closes two cycles of length 4.
+statement ok
+CREATE TABLE person(id BIGINT PRIMARY KEY);
+
+statement ok
+INSERT INTO person SELECT range FROM range(5);
+
+statement ok
+CREATE TABLE knows(src BIGINT REFERENCES person(id), dst BIGINT REFERENCES person(id));
+
+statement ok
+INSERT INTO knows VALUES (0, 1), (0, 2), (1, 3), (2, 3), (3, 4), (4, 0);
+
+statement ok
+CREATE PROPERTY GRAPH g VERTEX TABLES (person)
+EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id));
+
+foreach setting false true
+
+statement ok
+SET duckpgq_path_finding_operator = {setting};
+
+# The enumeration: one row per path, not the one shortest path per pair of endpoints
+query III rowsort
+FROM GRAPH_TABLE (g MATCH p = TRAIL (a:person WHERE a.id = 0)-[k:knows]->+(b:person WHERE b.id = 0)
+  COLUMNS (path_length(p) AS len, vertices(p) AS vs, edges(p) AS es));
+----
+4	[0, 1, 3, 4, 0]	[0, 2, 4, 5]
+4	[0, 2, 3, 4, 0]	[1, 3, 4, 5]
+
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = SIMPLE (a:person WHERE a.id = 0)-[k:knows]->+(b:person) COLUMNS (b.id AS b, path_length(p) AS len));
+----
+0	4
+0	4
+1	1
+2	1
+3	2
+3	2
+4	3
+4	3
+
+query I rowsort
+FROM GRAPH_TABLE (g MATCH ACYCLIC (a:person WHERE a.id = 0)-[k:knows]->+(b:person) COLUMNS (b.id AS b));
+----
+1
+2
+3
+3
+4
+4
+
+# ANY SHORTEST with a mode that the shortest walk satisfies; ACYCLIC leaves out the cycle from 0 to itself
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST TRAIL (a:person WHERE a.id = 0)-[k:knows]->+(b:person) COLUMNS (b.id AS b, path_length(p) AS len));
+----
+0	4
+1	1
+2	1
+3	2
+4	3
+
+query II rowsort
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST ACYCLIC (a:person WHERE a.id = 0)-[k:knows]->+(b:person) COLUMNS (b.id AS b, path_length(p) AS len));
+----
+1	1
+2	1
+3	2
+4	3
+
+query I rowsort
+FROM GRAPH_TABLE (g MATCH ANY SHORTEST ACYCLIC (a:person WHERE a.id = 0)-[k:knows]->+(b:person) COLUMNS (b.id AS b));
+----
+1
+2
+3
+4
+
+# ANY SHORTEST with a mode that the shortest walk does not satisfy: forth and back over one edge is no trail
+query II
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST TRAIL (a:person WHERE a.id = 0)-[k:knows]-+(b:person WHERE b.id = 0)
+  COLUMNS (path_length(p) AS len, len(list_distinct(edges(p))) AS edge_count));
+----
+4	4
+
+# An enumerated edge next to a quantified edge without a mode, which the operator takes with the setting on
+query III rowsort
+FROM GRAPH_TABLE (g MATCH p = ACYCLIC (a:person WHERE a.id = 0)-[k:knows]->{2,2}(b:person), ANY SHORTEST (b:person)-[l:knows]->{1,2}(c:person)
+  COLUMNS (edges(p) AS es, b.id AS b, c.id AS c));
+----
+[0, 2]	3	0
+[0, 2]	3	4
+[1, 3]	3	0
+[1, 3]	3	4
+
+endloop
+
+# With the setting on the operator runs the search of ANY SHORTEST, and the enumeration keeps the SQL translation
+statement ok
+SET duckpgq_path_finding_operator = true;
+
+query II
+EXPLAIN FROM GRAPH_TABLE (g MATCH ANY SHORTEST TRAIL (a:person)-[k:knows]->+(b:person) COLUMNS (a.id AS a, b.id AS b));
+----
+physical_plan	<REGEX>:.*Mode: reach.*
+
+query II
+EXPLAIN FROM GRAPH_TABLE (g MATCH TRAIL (a:person)-[k:knows]->+(b:person) COLUMNS (a.id AS a, b.id AS b));
+----
+physical_plan	<!REGEX>:.*CSR Input.*
