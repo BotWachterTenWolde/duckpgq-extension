@@ -315,6 +315,14 @@ How it is done today: `DuckPGQMemoryReservation` wraps `BufferManager::ReserveMe
 `MemoryTag::EXTENSION`) and frees it on destruction. The bytes are reserved first, then allocated with `new[]` or
 `std::vector`; a request over the limit fails with an Out of Memory Error before the allocation.
 
+Every reservation goes through `DuckPGQReservedMemory` (`memory_reservation.hpp`), one object per database that sums
+what DuckPGQ has reserved. It rejects a request that does not fit under `memory_limit` next to that sum before the
+buffer manager sees it: `ReserveMemory` counts a request as used memory while it evicts blocks for it, so a request
+that can never fit would make the allocations of other queries fail until it is given up. Do not call
+`ReserveMemory` directly. A request that fails only because of memory DuckDB itself holds still has that effect, and so
+has a buffer allocated from the buffer manager (`ManagedArray`, `BFSWorkingSet`), which the sum does not include;
+`MemoryReservation` (`managed_array.hpp`), whose growth must not fail, calls the buffer manager itself.
+
 Tracked:
 
 - The CSR: `v`, `e`, `edge_ids`, `w`, `w_double` (`CSR::memory`, reserved in `csr_creation.cpp`).
