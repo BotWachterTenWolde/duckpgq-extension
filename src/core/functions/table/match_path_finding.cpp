@@ -270,19 +270,14 @@ unique_ptr<ParsedExpression> PGQPathRowids::TakeList() {
 	return make_uniq<FunctionExpression>("list_concat", std::move(lists));
 }
 
-// The name of the shortest-path CTE of the searched edge [edge_binding], which joins the vertices before and after it.
-// Every searched edge of a path gets its own CTE; a second call for the same path (element_id and path_length of one
-// path, say) reuses it.
-static string PGQShortestPathCTEName(PathFindingCSRs &csrs, unique_ptr<SelectNode> &final_select_node,
-                                     CreatePropertyGraphInfo &pg_table, const SubPath &edge_subpath,
-                                     const string &edge_binding, const PathElement &previous_vertex_element,
-                                     const PathElement &next_vertex_element,
-                                     vector<unique_ptr<ParsedExpression>> &path_finding_conditions,
-                                     const PathFindingCSR &csr, vector<unique_ptr<ParsedExpression>> &conditions) {
-	auto shortest_path_entry = csrs.shortest_path_ctes.find(edge_binding);
-	if (shortest_path_entry != csrs.shortest_path_ctes.end()) {
-		return shortest_path_entry->second;
-	}
+// Adds the shortest-path CTE of the searched edge [edge_binding], joined to the vertices before and after it, and
+// returns its name.
+static string PGQAddShortestPathCTE(PathFindingCSRs &csrs, unique_ptr<SelectNode> &final_select_node,
+                                    CreatePropertyGraphInfo &pg_table, const SubPath &edge_subpath,
+                                    const string &edge_binding, const PathElement &previous_vertex_element,
+                                    const PathElement &next_vertex_element,
+                                    vector<unique_ptr<ParsedExpression>> &path_finding_conditions,
+                                    const PathFindingCSR &csr, vector<unique_ptr<ParsedExpression>> &conditions) {
 	const auto shortest_path_idx = csrs.shortest_path_ctes.size();
 	auto shortest_path_cte_name =
 	    PGQ_SHORTEST_PATH_CTE + (shortest_path_idx == 0 ? string() : std::to_string(shortest_path_idx));
@@ -300,25 +295,31 @@ static string PGQShortestPathCTEName(PathFindingCSRs &csrs, unique_ptr<SelectNod
 	return shortest_path_cte_name;
 }
 
-// Appends the path along the searched edge edge_subpath, which its shortest-path CTE computes, to path_rowids. The CTE
-// takes over the WHERE of the vertex patterns around the edge, whose subpaths are null when they have none, and what
-// the WHERE of original_ref says about these vertices alone.
+// Appends the path along the searched edge edge_subpath, which its shortest-path CTE computes, to path_rowids. Every
+// searched edge of a path gets its own CTE; a second call for the same path (element_id and path_length of one path,
+// say) reuses it. The CTE takes over the WHERE of the vertex patterns around the edge, whose subpaths are null when
+// they have none, and what the WHERE of original_ref says about these vertices alone.
 static void PGQAppendSearchedEdge(PGQPathRowids &path_rowids, SubPath &edge_subpath,
                                   const PathElement &previous_vertex_element,
                                   optional_ptr<SubPath> previous_vertex_subpath, const PathElement &next_vertex_element,
                                   optional_ptr<SubPath> next_vertex_subpath, MatchExpression &original_ref,
                                   CreatePropertyGraphInfo &pg_table, unique_ptr<SelectNode> &final_select_node,
                                   vector<unique_ptr<ParsedExpression>> &conditions, PathFindingCSRs &csrs) {
+	auto edge_element = PGQMatchFunction::GetPathElement(edge_subpath.path_list[0]);
+	auto existing_cte = csrs.shortest_path_ctes.find(edge_element->variable_binding);
+	if (existing_cte != csrs.shortest_path_ctes.end()) {
+		path_rowids.AppendSearchedPath(CreateColumnRefExpression(string("path"), existing_cte->second));
+		return;
+	}
+	if (edge_element->match_type == PGQMatchType::MATCH_EDGE_LEFT_RIGHT) {
+		throw NotImplementedException("Cannot do shortest path for edge type %s", "MATCH_EDGE_LEFT_RIGHT");
+	}
 	vector<unique_ptr<ParsedExpression>> path_finding_conditions;
 	if (previous_vertex_subpath && previous_vertex_subpath->where_clause) {
 		path_finding_conditions.push_back(std::move(previous_vertex_subpath->where_clause));
 	}
 	if (next_vertex_subpath && next_vertex_subpath->where_clause) {
 		path_finding_conditions.push_back(std::move(next_vertex_subpath->where_clause));
-	}
-	auto edge_element = PGQMatchFunction::GetPathElement(edge_subpath.path_list[0]);
-	if (edge_element->match_type == PGQMatchType::MATCH_EDGE_LEFT_RIGHT) {
-		throw NotImplementedException("Cannot do shortest path for edge type %s", "MATCH_EDGE_LEFT_RIGHT");
 	}
 	PGQTakeEndpointConditions(csrs.context, original_ref, pg_table, previous_vertex_element.variable_binding,
 	                          edge_element->variable_binding, next_vertex_element.variable_binding,
@@ -332,8 +333,8 @@ static void PGQAppendSearchedEdge(PGQPathRowids &path_rowids, SubPath &edge_subp
 	    edge_element->variable_binding,
 	    reversed ? previous_vertex_element.variable_binding : next_vertex_element.variable_binding, edge_subpath);
 	const auto shortest_path_cte_name =
-	    PGQShortestPathCTEName(csrs, final_select_node, pg_table, edge_subpath, edge_element->variable_binding,
-	                           previous_vertex_element, next_vertex_element, path_finding_conditions, csr, conditions);
+	    PGQAddShortestPathCTE(csrs, final_select_node, pg_table, edge_subpath, edge_element->variable_binding,
+	                          previous_vertex_element, next_vertex_element, path_finding_conditions, csr, conditions);
 	path_rowids.AppendSearchedPath(CreateColumnRefExpression(string("path"), shortest_path_cte_name));
 }
 

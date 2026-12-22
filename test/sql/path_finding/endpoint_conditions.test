@@ -126,7 +126,8 @@ statement ok
 CREATE TABLE person AS SELECT * FROM (VALUES (1, 'a', [1, 2]), (2, 'b', [2]), (3, 'c', [3]), (4, 'd', [4])) t(pid, name, tags);
 
 statement ok
-CREATE TABLE city AS SELECT * FROM (VALUES (7, 'AMS'), (8, 'UTR')) t(cid, title);
+CREATE TABLE city AS SELECT * FROM (VALUES (7, 'AMS', {'mayor': 1}, 25, 1), (8, 'UTR', {'mayor': 2}, 15, 2))
+    t(cid, title, info, temp, n);
 
 statement ok
 CREATE TABLE knows AS SELECT * FROM (VALUES (1, 2), (2, 3), (3, 4)) t(k_src, k_dst);
@@ -186,6 +187,106 @@ SELECT list(pid ORDER BY pid) FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pers
     WHERE EXISTS (SELECT 1 FROM wanted w WHERE w.person = a.pid) COLUMNS (b.pid, path_length(p) AS hops));
 ----
 [2, 3, 4]
+
+# A field of a struct column of another variable, with and without a subquery
+query II
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person)-[k:knows]->{1,3}(b:person)-[l:lives]->(c:city)
+    WHERE a.pid = info.mayor COLUMNS (a.pid, b.pid AS bpid, path_length(p) AS hops)) SELECT pid, bpid ORDER BY ALL;
+----
+1	2
+1	3
+2	4
+
+query II
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person)-[k:knows]->{1,3}(b:person)-[l:lives]->(c:city)
+    WHERE a.pid IN (SELECT person FROM wanted WHERE person = info.mayor)
+    COLUMNS (a.pid, b.pid AS bpid, path_length(p) AS hops)) SELECT pid, bpid ORDER BY ALL;
+----
+1	2
+1	3
+
+# A function called on a column of another variable
+query I
+SELECT list(pid ORDER BY pid) FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person)-[k:knows]->{1,3}(b:person)-[l:lives]->(c:city)
+    WHERE a.pid = 1 AND a.name < c.title.lower() AND c.title.lower() = 'ams' COLUMNS (b.pid, path_length(p) AS hops));
+----
+[2, 3]
+
+# A field of a struct column of an endpoint, of an edge between two vertex tables
+query I
+SELECT list(pid ORDER BY pid) FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person)-[l:lives]->{1,2}(c:city)
+    WHERE info.mayor = 1 COLUMNS (a.pid, path_length(p) AS hops));
+----
+[2, 3]
+
+# Columns named temp and n, with and without a path variable
+query I
+SELECT list(pid ORDER BY pid) FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person)-[l:lives]->{1,2}(c:city)
+    WHERE temp > 20 COLUMNS (a.pid, path_length(p) AS hops));
+----
+[2, 3]
+
+query I
+SELECT list(pid ORDER BY pid) FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person)-[l:lives]->{1,2}(c:city)
+    WHERE n = 1 COLUMNS (a.pid, path_length(p) AS hops));
+----
+[2, 3]
+
+query I
+SELECT list(pid ORDER BY pid) FROM GRAPH_TABLE (g MATCH (a:person)-[l:lives]->{1,2}(c:city)
+    WHERE temp > 20 COLUMNS (a.pid));
+----
+[2, 3]
+
+# The column temp of an outer table, in a subquery
+query I
+SELECT list(pid ORDER BY pid) FROM (SELECT 1 AS temp) o, GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person)-[k:knows]->{1,3}(b:person)
+    WHERE a.pid IN (SELECT person + temp FROM wanted) COLUMNS (b.pid, path_length(p) AS hops));
+----
+[3, 4]
+
+# A subquery that references an endpoint without its qualifier
+query I
+SELECT list(pid ORDER BY pid) FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person)-[l:lives]->{1,2}(c:city)
+    WHERE a.pid > (SELECT max(person) FROM wanted WHERE wanted_title = title) COLUMNS (a.pid, path_length(p) AS hops));
+----
+[2, 3]
+
+# A volatile function, also in a macro, is evaluated for the 6 matches and not for the 16 pairs of vertices
+statement ok
+CREATE SEQUENCE evaluations;
+
+statement ok
+CREATE MACRO counted(x) AS x + 0 * nextval('evaluations');
+
+query I
+SELECT count(*) FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person)-[k:knows]->{1,3}(b:person)
+    WHERE a.pid + b.pid > 0 * nextval('evaluations') COLUMNS (b.pid, path_length(p) AS hops));
+----
+6
+
+query I
+SELECT nextval('evaluations');
+----
+7
+
+query I
+SELECT count(*) FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person)-[k:knows]->{1,3}(b:person)
+    WHERE counted(a.pid + b.pid) > 0 COLUMNS (b.pid, path_length(p) AS hops));
+----
+6
+
+query I
+SELECT nextval('evaluations');
+----
+14
+
+# A second edge pattern with the same variable is not searched, but the condition on its endpoint holds
+query I
+SELECT DISTINCT pid FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:person)-[k:knows]->{1,2}(b:person)-[k:knows]->{1,2}(c:person)
+    WHERE c.pid = 3 COLUMNS (c.pid, path_length(p) AS hops));
+----
+3
 
 # A GRAPH_TABLE in a subquery that references another variable
 query I

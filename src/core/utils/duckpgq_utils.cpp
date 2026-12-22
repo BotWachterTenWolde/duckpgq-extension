@@ -51,16 +51,18 @@ optional_ptr<TableCatalogEntry> GetPropertyGraphTableEntry(ClientContext &contex
 	return Catalog::GetEntry<TableCatalogEntry>(context, PropertyGraphTableName(table), OnEntryNotFound::RETURN_NULL);
 }
 
-optional_ptr<TableCatalogEntry> TryGetTableEntry(ClientContext &context, const QualifiedName &name) {
-	optional_ptr<CatalogEntry> entry;
+optional_ptr<CatalogEntry> TryGetCatalogEntry(ClientContext &context, CatalogType type, const QualifiedName &name) {
 	try {
-		entry =
-		    Catalog::GetEntry(context, EntryLookupInfo(CatalogType::TABLE_ENTRY, name), OnEntryNotFound::RETURN_NULL);
+		return Catalog::GetEntry(context, EntryLookupInfo(type, name), OnEntryNotFound::RETURN_NULL);
 	} catch (CatalogException &) {
 		return nullptr;
 	} catch (BinderException &) {
 		return nullptr;
 	}
+}
+
+optional_ptr<TableCatalogEntry> TryGetTableEntry(ClientContext &context, const QualifiedName &name) {
+	auto entry = TryGetCatalogEntry(context, CatalogType::TABLE_ENTRY, name);
 	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
 		return nullptr;
 	}
