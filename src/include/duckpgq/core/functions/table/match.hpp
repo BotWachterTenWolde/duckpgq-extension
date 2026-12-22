@@ -333,7 +333,7 @@ public:
 	// match_cheapest_path.cpp
 
 	//! The total COST of the cheapest walk from prev_binding to next_binding along the quantified edge edge_subpath,
-	//! which has a COST: add(<count>.temp, cheapest_path_length(...)), NULL when there is none. Creates the weighted
+	//! which has a COST: add(<count>, cheapest_path_length(...)), NULL when there is none. Creates the weighted
 	//! CSR with GetPathFindingCSR and joins its count helper into select_node.
 	static unique_ptr<ParsedExpression> CheapestPathCost(PathFindingCSRs &csrs, unique_ptr<SelectNode> &select_node,
 	                                                     const shared_ptr<PropertyGraphTable> &edge_table,

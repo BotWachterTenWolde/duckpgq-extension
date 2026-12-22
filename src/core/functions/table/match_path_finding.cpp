@@ -130,12 +130,12 @@ static unique_ptr<ParsedExpression> PGQPathQuantifierCondition(const string &pre
 		// The shortest path may be shorter than the lower bound while a longer walk fits: ask for a walk within the
 		// bounds instead of filtering on the shortest length. Only its length is computed, no path is built.
 		expression << "iterativelengthbounded(" << csr.csr_id << ", (" << vertex_count << "), " << prev_id << ", "
-		           << next_id << ", add(" << DuckPGQSQL::Column(string("temp"), csr.count_alias) << ", "
-		           << subpath.lower << "), " << subpath.upper << ") IS NOT NULL";
+		           << next_id << ", add(" << DuckPGQSQL::CSRCountColumn(csr.count_alias) << ", " << subpath.lower
+		           << "), " << subpath.upper << ") IS NOT NULL";
 		return DuckPGQSQL::ParseExpression(expression.str());
 	}
-	expression << "add(" << DuckPGQSQL::Column(string("temp"), csr.count_alias) << ", iterativelength(" << csr.csr_id
-	           << ", (" << vertex_count << "), " << prev_id << ", " << next_id << "))";
+	expression << "add(" << DuckPGQSQL::CSRCountColumn(csr.count_alias) << ", iterativelength(" << csr.csr_id << ", ("
+	           << vertex_count << "), " << prev_id << ", " << next_id << "))";
 	if (subpath.upper == NumericLimits<int64_t>::Maximum()) {
 		expression << " >= " << subpath.lower;
 		return DuckPGQSQL::ParseExpression(expression.str());
@@ -185,7 +185,7 @@ PGQShortestPathCTE(CreatePropertyGraphInfo &pg_table, const SubPath &edge_subpat
 	     << PGQPathFindingVertexId(*edge_table, to_table, to_binding);
 	if (bounded) {
 		// Adding the CSR count column (always 0) makes the call depend on the CSR CTE, which must run first.
-		path << ", add(" << DuckPGQSQL::Column(string("temp"), csr.count_alias) << ", " << edge_subpath.lower << "), "
+		path << ", add(" << DuckPGQSQL::CSRCountColumn(csr.count_alias) << ", " << edge_subpath.lower << "), "
 		     << edge_subpath.upper;
 	}
 	path << ")";
@@ -194,7 +194,7 @@ PGQShortestPathCTE(CreatePropertyGraphInfo &pg_table, const SubPath &edge_subpat
 	query << "SELECT " << (reversed ? "list_reverse(" : "");
 	if (heterogeneous) {
 		// The path lists CSR vertex ids at the odd positions; give the destination vertices their own rowids back.
-		const auto offset = DuckPGQSQL::Column(string("n"), string("__pgq_offset"));
+		const auto offset = DuckPGQSQL::Column(string("__pgq_offset"), string("__pgq_offset"));
 		query << "list_transform(" << path.str()
 		      << ", lambda __pgq_element, __pgq_index: CASE WHEN __pgq_index % 2 = 1 AND __pgq_element >= " << offset
 		      << " THEN __pgq_element - " << offset << " ELSE __pgq_element END)";
@@ -207,7 +207,8 @@ PGQShortestPathCTE(CreatePropertyGraphInfo &pg_table, const SubPath &edge_subpat
 	      << DuckPGQSQL::TableRef(*next_vertex_table, next_binding) << " CROSS JOIN "
 	      << DuckPGQSQL::CSRCountTableRef(csr.cte_name, csr.count_alias);
 	if (heterogeneous) {
-		query << " CROSS JOIN (SELECT (" << PathFindingSourceCountSQL(*edge_table) << ") AS n) AS __pgq_offset";
+		query << " CROSS JOIN (SELECT (" << PathFindingSourceCountSQL(*edge_table)
+		      << ") AS __pgq_offset) AS __pgq_offset";
 	}
 
 	auto select_statement = DuckPGQSQL::ParseSelect(query.str());
@@ -429,7 +430,7 @@ void PGQMatchFunction::AddPathFinding(
 	const auto &src_table = reversed ? next_table : prev_table;
 	const auto &dst_table = reversed ? prev_table : next_table;
 	//! START
-	//! FROM (SELECT count(cte<n>.temp) * 0 as temp from cte<n>) __x<n>
+	//! FROM (SELECT count(cte<n>.temp) * 0 as __pgq_csr_count from cte<n>) __x<n>
 	auto &csr = GetPathFindingCSR(csrs, select_node, edge_table, edge_type != PGQMatchType::MATCH_EDGE_ANY, src_binding,
 	                              edge_binding, dst_binding, *subpath);
 	if (csrs.shortest_path_ctes.find(edge_binding) != csrs.shortest_path_ctes.end()) {
@@ -442,15 +443,15 @@ void PGQMatchFunction::AddPathFinding(
 		csr.joined_in_main_query = true;
 	}
 	//! END
-	//! FROM (SELECT count(cte<n>.temp) * 0 as temp from cte<n>) __x<n>
+	//! FROM (SELECT count(cte<n>.temp) * 0 as __pgq_csr_count from cte<n>) __x<n>
 
 	//! START
-	//! WHERE __x<n>.temp + iterativelength(<csr_id>, (SELECT count(c.id)
+	//! WHERE __x<n>.__pgq_csr_count + iterativelength(<csr_id>, (SELECT count(c.id)
 	//!       from dst c, a.rowid, b.rowid) between lower and upper
 	conditions.push_back(
 	    PGQPathQuantifierCondition(src_binding, dst_binding, src_table, dst_table, edge_table, *subpath, csr));
 	//! END
-	//! WHERE __x<n>.temp + iterativelength(<csr_id>, (SELECT count(s.id)
+	//! WHERE __x<n>.__pgq_csr_count + iterativelength(<csr_id>, (SELECT count(s.id)
 	//! from src s, a.rowid, b.rowid) between lower and upper
 }
 
