@@ -78,7 +78,7 @@ SQL text
 
 The graph algorithms (`pagerank`, `personalized_pagerank`, `weakly_connected_component`, `strongly_connected_component`,
 `local_clustering_coefficient`, `dijkstra`, `bellman_ford`, `graph_coloring`, `label_propagation`, `k_hop_neighborhood`,
-`astar`, `k_core`, `triangle_count`) take the same last
+`astar`, `k_core`, `triangle_count`, `hits`) take the same last
 steps: their table function's `bind_replace` returns a query with a CSR CTE and a call to the scalar kernel.
 
 ## 4. The parts
@@ -155,7 +155,7 @@ what the syntax decides; anything that needs the catalog or the graph is checked
   `match_clause_text.cpp` parses back into the pattern (`PGQParseClauseText`).
 - Algorithm front ends: `pagerank.cpp` (`pagerank` and `personalized_pagerank`), `weakly_connected_component.cpp`, `strongly_connected_component.cpp`,
   `local_clustering_coefficient.cpp`, `graph_coloring.cpp`, `label_propagation.cpp`, `k_hop_neighborhood.cpp`,
-  `astar.cpp`, `k_core.cpp`, `triangle_count.cpp`, and `single_source_cheapest_path.cpp` (`SingleSourceCheapestPathFunction`, one class for `dijkstra`,
+  `astar.cpp`, `k_core.cpp`, `triangle_count.cpp`, `hits.cpp`, and `single_source_cheapest_path.cpp` (`SingleSourceCheapestPathFunction`, one class for `dijkstra`,
   `bellman_ford` and any other cheapest-path search from one source), each a `bind_replace` that builds SQL; and `pgq_scan.cpp`, the inspection functions `get_csr_v/e/w` and
   `get_pg_vtablenames/etablenames/vcolnames/ecolnames`.
 
@@ -166,7 +166,7 @@ finding (`iterativelength.cpp`, `shortest_path.cpp` with the bounded variants, `
 `iterativelength2`, `iterativelength_bidirectional`, `reachability`, which the translation does not generate), and
 the algorithm kernels (`pagerank.cpp`, for both PageRanks, `weakly_connected_component.cpp`, `strongly_connected_component.cpp`,
 `local_clustering_coefficient.cpp`, `dijkstra.cpp`, `bellman_ford.cpp`, `graph_coloring.cpp`, `label_propagation.cpp`,
-`k_hop_neighborhood.cpp`, `astar.cpp`, `k_core.cpp`, `triangle_count.cpp`). A kernel whose only bound argument is
+`k_hop_neighborhood.cpp`, `astar.cpp`, `k_core.cpp`, `triangle_count.cpp`, `hits.cpp`, with `hits_hub` and `hits_authority` reading one run). A kernel whose only bound argument is
 the CSR id binds with `CSRIdFunctionData::Bind` (`csr_id_function_data.hpp`). A cheapest-path search from one source is only its search function, registered with
 `CreateSingleSourceCheapestPathFunction` (`single_source_cheapest_path.cpp`), which owns the bind, the once-per-query
 state and the output. They read the CSR by the id in their first argument. No SQL generation and no graph lookups belong here.
@@ -283,17 +283,24 @@ sqllogictest runs each statement from its printed text (`test/sql/grammar_extens
   `WeightedSearchHeap` (a min-heap counted against `memory_limit`), `CheckNonNegativeWeights`, `AddPathLength`.
 - **State.** `GetDuckPGQState`; `DuckPGQState::GetPropertyGraph` / `TryGetPropertyGraph` (with the catalog and
   schema check) and `ResolvePropertyGraphName`; `StagePropertyGraph`; `TakeParseData` (the parsed DDL statement for
-  its table function's bind; throws a `BinderException` when the function was called from SQL); `NextCSRId`; `GetCSR` and `TryGetCSR`
-  (which takes `csr_lock`); `GetCompleteCSR`, the CSR of a graph algorithm's kernel or of `iterativelength`,
-  `shortestpath` and their bounded forms, which raises an
-  `InvalidInputException` when it is missing and completes one that no edge reached as a graph without edges;
-  `csr_to_delete`.
+  its table function's bind; throws a `BinderException` when the function was called from SQL); `NextCSRId`; the CSR
+  accessors, which all take `csr_lock`: `GetCompleteCSR`, the CSR of every kernel that searches one, which raises an
+  `InvalidInputException` when it is missing or its vertices are not built and completes one that no edge reached as
+  a graph without edges; `GetCSR`, the same check without the completion, for the functions that inspect a CSR
+  (`get_csr_*`, `csr_get_w_type`); `TryGetCSR`, null when missing, for the kernels to which a missing CSR is a graph
+  without edges; `csr_to_delete`. A kernel reads the offsets of a complete CSR with `CSR::Offsets()`.
 - **Scalar kernels.** `BindCSRId` (`duckpgq_utils.hpp`) checks and registers the CSR id argument in a bind, and
   `BindConstantArgument` evaluates a further argument that must be constant;
   `ComputeCSRVertexValues<T>` (`csr_vertex_values.hpp`) computes a per-vertex result once per query, under a lock,
   into a slot per CSR and kernel (and per source for `personalized_pagerank`: the overload with a slot name) that `DuckPGQState` drops with the CSR, so the result stays out of the bind data and
   every thread reads the same values (`graph_coloring.cpp`, `pagerank.cpp`, `label_propagation.cpp`, `weakly_connected_component.cpp` and `strongly_connected_component.cpp` use both).
   `RenumberDensely` (`dense_numbering.hpp`) numbers communities 0, 1, ... in rowid order of their first vertex.
+- **Multi-lane searches.** `RunLaneSearches` and `ExecuteLaneSearches` (`lane_search.hpp`) answer one search per row,
+  `LANE_LIMIT` rows at a time on bit lanes, with NULL and equal endpoints, the passes and the interrupt checks in one
+  place; a search supplies the expansion step and what it writes per row (`iterativelength`, `iterativelength2`,
+  `iterativelengthbidirectional`, `shortestpath`). They reject a vertex count other than the CSR's and answer a row
+  with NULL when an endpoint is NULL or not a vertex (`IsLaneSearchRow`). `ExpandLanes` is the BFS step, with an edge visitor for a search that records more per edge
+  (the parents of `shortestpath`).
 - **Interrupts.** `InterruptChecker` (`interrupt_checker.hpp`) for the loops of a kernel, see section 8.
 - **Memory.** `DuckPGQMemoryReservation` (`memory_reservation.hpp`), see section 7. `TrackedVector<T>`
   (`tracked_vector.hpp`) for a stack, heap or result list that grows while the query runs, and `DuckPGQBitmap` for a
@@ -324,7 +331,7 @@ Tracked:
   `shortestpath`, `shortestpathbounded`, `iterativelengthbounded`, `cheapest_path_length`, `dijkstra`,
   `bellman_ford`, `k_hop_neighborhood`, `astar` and `local_clustering_coefficient`.
 - The working arrays and the results of `graph_coloring`, `pagerank`, `personalized_pagerank`, `label_propagation`,
-  `k_core`, `leiden`, `triangle_count`, `weakly_connected_component` and `strongly_connected_component`.
+  `k_core`, `leiden`, `triangle_count`, `hits`, `weakly_connected_component` and `strongly_connected_component`.
 - The hash table of `PhysicalFactorizedGroupJoin`, which is DuckDB's `RadixPartitionedHashTable`.
 - The CSR the path-finding operator builds for a query: the arrays of every partition are buffers of the database's
   buffer manager (`ManagedArray`), and `v`, the row ids and the predecessors of the reverse side (`PullCSR`) are
@@ -391,23 +398,20 @@ Not tracked:
   `ProcessPathList` (`match.cpp`) is about 125 lines, `PGQExpandLabelDisjunctions` (`match_label_disjunctions.cpp`)
   about 110 and `CreatePathRowids` (`match_path_finding.cpp`) about 80. They should be split into named steps the
   way `TranslateMatch` is.
-- **`shortest_path.cpp` (769 lines)** has `ShortestPathFunction` at about 170 lines and the bounded search with its
-  multi-lane form. The multi-lane BFS driver is written out in five files (`iterativelength.cpp` and
-  `iterativelength2.cpp` differ only in the expansion step). Most CSR functions look up `csr_list` themselves, the
-  others call `DuckPGQState::GetCSR`, which does not check that the CSR is initialized, and no reader takes
-  `csr_lock`. It should become one CSR accessor and one lane driver parameterised by the step:
-  cwida/duckpgq-extension#434.
-- **`CSR` keeps `v` as a raw `new[]` array** of `atomic<int64_t>`, read through `reinterpret_cast<int64_t *>`. It
-  should own its arrays through an owning type or a buffer-manager allocation: cwida/duckpgq-extension#434.
+- **Two lane drivers of their own.** `reachability` (one lane per distinct source, run to a fixpoint) and the
+  multi-source form of `iterativelengthbounded` (`BoundedLengthLanes` in `shortest_path.cpp`, lanes grouped by bounds)
+  assign their lanes differently from `RunLaneSearches` and keep their own drivers; `reachability` shares only the
+  plain `ExpandLanes` step, the check of the vertex count and `IsLaneSearchRow`. The bounded searches answer an endpoint
+  outside `v_size` with NULL but do not compare `v_size` with the CSR. `delete_csr` erases from
+  `csr_list` without `csr_lock`: cwida/duckpgq-extension#434.
+- **`CSR` allocates its arrays outside the buffer manager.** `v` is an `unsafe_unique_array` and `e`, `edge_ids`
+  and the weights are `std::vector`s, all counted by the reservation in `CSR::memory`; they could be buffer-manager
+  allocations: cwida/duckpgq-extension#428.
 - **Algorithm state lives in bind data.** `LeidenFunctionData` holds the result array, a flag and a mutex and
   changes them during execution, and it, like the bind data of `iterativelength`, keeps a `ClientContext &`. The
   results should move to the per-CSR slot of `ComputeCSRVertexValues`, as `pagerank`, `weakly_connected_component`
   and `strongly_connected_component` did: cwida/duckpgq-extension#435.
-- **Errors of the wrong kind.** The CSR functions report a missing CSR as `ConstraintException`, and
-  `iterativelength2`, `iterativelength_bidirectional` and `shortestpath` start with a `D_ASSERT` on it although SQL
-  can call them with any id; it should be an `InvalidInputException`, raised by the shared accessor of
-  cwida/duckpgq-extension#434. `ConstraintException` also
-  stands for syntax and binding errors (a lower bound above the upper bound in `graph_table_grammar.cpp`, a
+- **Errors of the wrong kind.** `ConstraintException` stands for syntax and binding errors (a lower bound above the upper bound in `graph_table_grammar.cpp`, a
   duplicate label, an unbounded `ALL` in `match.cpp`), which should be `ParserException` or `BinderException`;
   that is a change of error messages users see, to be done with the code it is in rather than on its own.
 - **Raw pointers across calls.** `GetPropertyGraph` returns `CreatePropertyGraphInfo *` and the translation passes
