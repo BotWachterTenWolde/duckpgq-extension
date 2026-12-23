@@ -149,6 +149,8 @@ what the syntax decides; anything that needs the catalog or the graph is checked
   queries that run the operator; the stages share a `PathFindingOperatorPlan`. `ANY CHEAPEST` with its `COST` and
   `path_cost(p)` are translated in `match_cheapest_path.cpp` (`PGQMatchFunction::CheapestPathCost`, over the
   weighted CSR of `GetPathFindingCSR`).
+  The path modes `TRAIL`, `SIMPLE` and `ACYCLIC` are applied in `match_path_modes.cpp` (`PGQApplyPathMode`, which
+  enumerates the paths of a quantified edge in a recursive CTE).
   A stored reference arrives as the text of its clause, `duckpgq_match('GRAPH_TABLE (...)')`, which
   `match_clause_text.cpp` parses back into the pattern (`PGQParseClauseText`).
 - Algorithm front ends: `pagerank.cpp` (`pagerank` and `personalized_pagerank`), `weakly_connected_component.cpp`, `strongly_connected_component.cpp`,

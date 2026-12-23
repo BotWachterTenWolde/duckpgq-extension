@@ -6,6 +6,7 @@
 #include "duckpgq/core/functions/table/match_element_rewrite.hpp"
 #include "duckpgq/core/functions/table/match_label_disjunctions.hpp"
 #include "duckpgq/core/functions/table/match_optional_segment.hpp"
+#include "duckpgq/core/functions/table/match_path_modes.hpp"
 #include "duckpgq/core/functions/table/match_property_refs.hpp"
 #include "duckpgq/core/functions/table/match_repeated_vertex.hpp"
 #include "duckpgq/core/functions/table/match_vertex_elimination.hpp"
@@ -58,41 +59,6 @@ static void PGQCountBindings(const PathReference &path_reference, case_insensiti
 	}
 	for (auto &child : path_reference.Cast<SubPath>().path_list) {
 		PGQCountBindings(*child, binding_counts);
-	}
-}
-
-static void PGQCheckPathModeSupport(const PathReference &path_reference, bool shortest);
-
-static void PGQCheckPathModeSupport(const PathPattern &path_pattern) {
-	if (path_pattern.all && path_pattern.shortest) {
-		throw NotImplementedException("ALL SHORTEST has not been implemented yet.");
-	}
-	if (path_pattern.topk) {
-		throw NotImplementedException("TopK has not been implemented yet.");
-	}
-	if (path_pattern.cheapest) {
-		PGQCheckCheapestPathPattern(path_pattern);
-	}
-	for (auto &path_reference : path_pattern.path_elements) {
-		PGQCheckPathModeSupport(*path_reference, path_pattern.shortest || path_pattern.cheapest);
-	}
-}
-
-static void PGQCheckPathModeSupport(const PathReference &path_reference, bool shortest) {
-	if (path_reference.path_reference_type != PGQPathReferenceType::SUBPATH) {
-		return;
-	}
-	auto &subpath = reinterpret_cast<const SubPath &>(path_reference);
-	if (subpath.path_mode != PGQPathMode::NONE && subpath.path_mode != PGQPathMode::WALK) {
-		throw NotImplementedException("Path modes other than WALK have not been implemented yet.");
-	}
-	if (!shortest && subpath.upper == NumericLimits<int64_t>::Maximum() &&
-	    (subpath.path_mode == PGQPathMode::NONE || subpath.path_mode == PGQPathMode::WALK)) {
-		throw ConstraintException("ALL unbounded with path mode WALK is not possible as this could lead to infinite "
-		                          "results. Consider specifying an upper bound or path mode other than WALK");
-	}
-	for (auto &child : subpath.path_list) {
-		PGQCheckPathModeSupport(*child, shortest);
 	}
 }
 
@@ -533,6 +499,7 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 
 	CollectPathProjections(ref, operator_plan);
 	for (auto &path_pattern : ref.path_patterns) {
+		PGQApplyPathMode(*path_pattern, pg_table, final_select_node, conditions, vertex_joins, csrs);
 		ProcessPathList(path_pattern->path_elements, conditions, final_select_node, alias_map, pg_table,
 		                extra_alias_counter, ref, vertex_joins, csrs, optional_matches, operator_plan);
 	}

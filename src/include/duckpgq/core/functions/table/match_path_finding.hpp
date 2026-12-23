@@ -16,9 +16,12 @@ namespace duckdb {
 //! unqualified); [clause] names the expression in the error ("WHERE clause", "COST").
 void PGQCheckQuantifiedEdgeRefs(ParsedExpression &expression, const string &edge_binding, const string &clause);
 
+//! The WHERE of a quantified edge as SQL over [edge_binding], empty without one; it holds for every edge of the walk
+string PGQQuantifiedEdgeFilter(SubPath &edge_subpath, const string &edge_binding);
+
 //! The rowids of the elements of a named path in order: vertex, edge, vertex and so on. A searched edge (quantified
-//! with an upper bound above 1) contributes the list of its shortest-path CTE, which runs from the vertex before it
-//! to the vertex after it; every other element is a rowid column.
+//! with an upper bound above 1) contributes the path list of its relation in PathFindingCSRs::path_relations, which
+//! runs from the vertex before it to the vertex after it; every other element is a rowid column.
 class PGQPathRowids {
 public:
 	//! Appends the rowid column of the next element.

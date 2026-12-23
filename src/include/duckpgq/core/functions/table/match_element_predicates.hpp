@@ -15,6 +15,10 @@
 
 namespace duckdb {
 
+//! Whether two tables hold the same elements. An element is a row of one element table, which its main label names (as
+//! in ELEMENT_ID); a table listed twice in the graph under different labels holds different elements.
+bool PGQSameElementTable(const PropertyGraphTable &left, const PropertyGraphTable &right);
+
 //! Whether expression is a call PROPERTY_EXISTS(x, name).
 bool PGQIsPropertyExists(const ParsedExpression &expression);
 

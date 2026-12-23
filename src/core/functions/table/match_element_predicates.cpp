@@ -176,12 +176,6 @@ vector<PGQElementOperand> PGQElementListOperands(const FunctionExpression &funct
 	return operands;
 }
 
-// An element is a row of one element table, which its main label names (as in ELEMENT_ID); a table listed twice in
-// the graph under different labels holds different elements.
-bool PGQSameElementTable(const PropertyGraphTable &left, const PropertyGraphTable &right) {
-	return left.SameTableIdentity(right) && left.main_label == right.main_label;
-}
-
 // The comparison of the rowids of two elements of the same table.
 string PGQRowidComparison(const PGQElementOperand &left, const PGQElementOperand &right, const string &comparison) {
 	return DuckPGQSQL::Column(string("rowid"), left.variable) + " " + comparison + " " +
@@ -219,6 +213,10 @@ string PGQAllDifferentSQL(const FunctionExpression &function, const PGQElementSc
 }
 
 } // namespace
+
+bool PGQSameElementTable(const PropertyGraphTable &left, const PropertyGraphTable &right) {
+	return left.SameTableIdentity(right) && left.main_label == right.main_label;
+}
 
 bool PGQIsPropertyExists(const ParsedExpression &expression) {
 	return expression.GetExpressionClass() == ExpressionClass::FUNCTION &&

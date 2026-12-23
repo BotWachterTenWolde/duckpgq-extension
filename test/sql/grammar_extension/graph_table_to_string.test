@@ -437,8 +437,8 @@ SELECT * FROM GRAPH_TABLE (g MATCH p = ANY CHEAPEST (a:person WHERE a.id = 1)-[k
 3	4.0
 4	5.0
 
-# A search prefix or a path mode that is not supported is still printed: the reparsed statement fails the same way
-# instead of running as a plain pattern.
+# A search prefix that is not supported is still printed: the reparsed statement fails the same way instead of
+# running as a plain pattern.
 statement error
 SELECT * FROM GRAPH_TABLE (g MATCH ALL SHORTEST (a:person)-[k:knows]->{1,2}(b:person) COLUMNS (a.id, b.id));
 ----
@@ -449,20 +449,37 @@ SELECT * FROM GRAPH_TABLE (g MATCH p = SHORTEST 2 (a:person)-[k:knows]->{1,2}(b:
 ----
 TopK has not been implemented yet
 
-statement error
-SELECT * FROM GRAPH_TABLE (g MATCH TRAIL (a:person)-[k:knows]->{1,2}(b:person) COLUMNS (a.id, b.id));
+# The path modes TRAIL, SIMPLE and ACYCLIC are printed: as a walk, 1-2-3-1-2 would be one more row.
+query III
+SELECT * FROM GRAPH_TABLE (g MATCH p = TRAIL (a:person WHERE a.id = 1)-[k:knows]->{1,4}(b:person) COLUMNS (a.id, b.id, path_length(p) AS hops)) ORDER BY ALL;
 ----
-Path modes other than WALK have not been implemented yet
+1	1	3
+1	2	1
+1	3	2
+1	4	3
 
-statement error
-SELECT * FROM GRAPH_TABLE (g MATCH SIMPLE (a:person)-[k:knows]->{1,2}(b:person) COLUMNS (a.id, b.id));
-----
-Path modes other than WALK have not been implemented yet
+statement ok
+CREATE OR REPLACE VIEW v AS SELECT * FROM GRAPH_TABLE (g MATCH p = SIMPLE (a:person WHERE a.id = 1)-[k:knows]->{1,4}(b:person) COLUMNS (a.id, b.id, path_length(p) AS hops));
 
-statement error
-SELECT * FROM GRAPH_TABLE (g MATCH ACYCLIC (a:person)-[k:knows]->{1,2}(b:person) COLUMNS (a.id, b.id));
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'v';
 ----
-Path modes other than WALK have not been implemented yet
+CREATE VIEW v AS SELECT * FROM GRAPH_TABLE (g MATCH p = SIMPLE (a:person WHERE (a.id = 1))-[k:knows]->{1,4}(b:person) COLUMNS (a.id, b.id, path_length(p) AS hops));
+
+query III
+SELECT * FROM v ORDER BY ALL;
+----
+1	1	3
+1	2	1
+1	3	2
+1	4	3
+
+query III
+SELECT * FROM GRAPH_TABLE (g MATCH p = ACYCLIC (a:person WHERE a.id = 1)-[k:knows]->{1,4}(b:person) COLUMNS (a.id, b.id, path_length(p) AS hops)) ORDER BY ALL;
+----
+1	2	1
+1	3	2
+1	4	3
 
 # COLUMNS: stars, expressions and aliases that need quotes. Without COLUMNS the clause exposes the named vertices,
 # which is printed as their stars.

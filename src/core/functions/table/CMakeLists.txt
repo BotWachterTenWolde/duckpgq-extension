@@ -24,6 +24,7 @@ set(EXTENSION_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/match_path_finding.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_path_finding_operator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_path_functions.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/match_path_modes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_property_refs.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_repeated_vertex.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_vertex_elimination.cpp
