@@ -145,10 +145,12 @@ what the syntax decides; anything that needs the catalog or the graph is checked
   (`PGQSeparateRepeatedPathEndpoints`), so that path finding sees two endpoints. `match_endpoint_conditions.cpp`
   moves the conditions of the `WHERE` after the pattern that restrict an endpoint of a searched edge into its
   shortest-path CTE (`PGQTakeEndpointConditions`). The path functions of a path
-  variable are translated in `match_path_functions.cpp` (`CheckNamedSubpath`). `match_path_finding_operator.cpp`
-  holds what the path-finding operator adds behind `duckpgq_path_finding_operator`: `PlanPathFindingOperator` takes
-  a quantified edge out of the SQL translation, and `FinishPathFindingOperator` wraps the translated MATCH in the
-  queries that run the operator; the stages share a `PathFindingOperatorPlan`. `ANY CHEAPEST` with its `COST` and
+  variable are translated in `match_path_functions.cpp` (`CheckNamedSubpath`). Three files
+  hold what the path-finding operator adds behind `duckpgq_path_finding_operator`; they share a
+  `PathFindingOperatorPlan`. `PlanPathFindingOperator` (`match_path_finding_operator.cpp`) takes a quantified edge out
+  of the SQL translation, `PlanPathFindingOrder` (`match_path_finding_order.cpp`) orders the operators of the taken
+  edges and chooses their modes, and `FinishPathFindingOperator` (`match_path_finding_queries.cpp`) wraps the
+  translated MATCH in the queries that run them. `ANY CHEAPEST` with its `COST` and
   `path_cost(p)` are translated in `match_cheapest_path.cpp` (`PGQMatchFunction::CheapestPathCost`, over the
   weighted CSR of `GetPathFindingCSR`).
   A stored reference arrives as the text of its clause, `duckpgq_match('GRAPH_TABLE (...)')`, which
@@ -281,6 +283,9 @@ sqllogictest runs each statement from its printed text (`test/sql/grammar_extens
   (a property checked to be a number) and `CreateWeightedCSR` (the weighted CSR CTE over the edges with a weight);
   the rowid of a vertex given by its key is `SourceVertexRowidSQL` (`duckpgq_utils.hpp`). `weighted_search.hpp`, for their kernels:
   `WeightedSearchHeap` (a min-heap counted against `memory_limit`), `CheckNonNegativeWeights`, `AddPathLength`.
+- **What an expression reads.** `PGQElementReader` (`match_element_reads.hpp`) finds the element variables an expression
+  of the translated MATCH reads and the column references to replace when it is evaluated in another query; it knows
+  lambdas, unqualified names, subqueries and functions called on a column.
 - **State.** `GetDuckPGQState`; `DuckPGQState::GetPropertyGraph` / `TryGetPropertyGraph` (with the catalog and
   schema check) and `ResolvePropertyGraphName`; `StagePropertyGraph`; `TakeParseData` (the parsed DDL statement for
   its table function's bind; throws a `BinderException` when the function was called from SQL); `NextCSRId`; the CSR

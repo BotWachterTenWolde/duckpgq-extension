@@ -17,6 +17,7 @@
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
@@ -151,13 +152,12 @@ vector<string> PGQMatchFunction::PathVertexKeyValues(SubPath &subpath, CreatePro
 	return EdgeTableVertexKeyValues(*path_edge_table);
 }
 
-//! Whether the operator takes a quantified edge, as far as the pattern decides it. One operator per MATCH. A
-//! left-pointing edge keeps the SQL translation, and so does an edge with a WHERE, which the SQL translation applies
-//! to the edges of its CSR. A sublabel of the edge arrives here as such a WHERE (PGQApplyEdgeSublabelFilters), so it
-//! keeps the SQL translation as well.
+//! Whether the operator takes a quantified edge, as far as the pattern decides it. A left-pointing edge keeps the SQL
+//! translation, and so does an edge with a WHERE, which the SQL translation applies to the edges of its CSR. A sublabel
+//! of the edge arrives here as such a WHERE (PGQApplyEdgeSublabelFilters), so it keeps the SQL translation as well.
 static bool PGQOperatorTakesEdge(const PathFindingOperatorPlan &plan, const SubPath &edge_subpath,
                                  PGQMatchType edge_type, const PropertyGraphTable &edge_table) {
-	if (!plan.enabled || !plan.edges.empty() || edge_subpath.where_clause ||
+	if (!plan.enabled || edge_subpath.where_clause ||
 	    (edge_type != PGQMatchType::MATCH_EDGE_RIGHT && edge_type != PGQMatchType::MATCH_EDGE_ANY)) {
 		return false;
 	}
@@ -172,6 +172,21 @@ static bool PGQOperatorTakesEdge(const PathFindingOperatorPlan &plan, const SubP
 	// translation, which numbers both tables together.
 	return edge_table.source_pg_table && edge_table.destination_pg_table &&
 	       edge_table.source_pg_table->SameTableIdentity(*edge_table.destination_pg_table);
+}
+
+PathFindingOperatorEdge PathFindingOperatorEdge::CopyForReach() const {
+	PathFindingOperatorEdge copy;
+	copy.source_binding = source_binding;
+	copy.destination_binding = destination_binding;
+	copy.source_column = source_column;
+	copy.destination_column = destination_column;
+	copy.endpoint_input = endpoint_input ? endpoint_input->Copy() : nullptr;
+	copy.cache_key = cache_key;
+	copy.vertex_count = vertex_count;
+	copy.edge_count = edge_count;
+	copy.lower = lower;
+	copy.upper = upper;
+	return copy;
 }
 
 bool PGQMatchFunction::PlanPathFindingOperator(const string &prev_binding, const string &next_binding,
@@ -223,27 +238,30 @@ bool PGQMatchFunction::PlanPathFindingOperator(const string &prev_binding, const
 	return true;
 }
 
+//! Adds to [paths] the variables of which [expression] projects the elements
+static void PGQCollectPathProjections(const ParsedExpression &expression, case_insensitive_set_t &paths) {
+	if (expression.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expression.Cast<FunctionExpression>();
+		auto function_name = StringUtil::Lower(function.FunctionName().GetIdentifierName());
+		auto &arguments = function.GetArguments();
+		if ((function_name == "element_id" || function_name == "vertices" || function_name == "edges") &&
+		    arguments.size() == 1 && arguments[0].GetExpression().GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+			auto &column_names = arguments[0].GetExpression().Cast<ColumnRefExpression>().ColumnNames();
+			if (column_names.size() == 1) {
+				paths.insert(column_names[0].GetIdentifierName());
+			}
+		}
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expression, [&](const ParsedExpression &child) { PGQCollectPathProjections(child, paths); });
+}
+
 void PGQMatchFunction::CollectPathProjections(const MatchExpression &ref, PathFindingOperatorPlan &plan) {
 	if (!plan.enabled) {
 		return;
 	}
 	for (auto &expression : ref.column_list) {
-		if (expression->GetExpressionClass() != ExpressionClass::FUNCTION) {
-			continue;
-		}
-		auto &function = expression->Cast<FunctionExpression>();
-		auto function_name = StringUtil::Lower(function.FunctionName().GetIdentifierName());
-		if (function_name != "element_id" && function_name != "vertices" && function_name != "edges") {
-			continue;
-		}
-		auto &arguments = function.GetArguments();
-		if (arguments.empty() || arguments[0].GetExpression().GetExpressionClass() != ExpressionClass::COLUMN_REF) {
-			continue;
-		}
-		auto &column_names = arguments[0].GetExpression().Cast<ColumnRefExpression>().ColumnNames();
-		if (column_names.size() == 1) {
-			plan.path_projections.insert(column_names[0].GetIdentifierName());
-		}
+		PGQCollectPathProjections(*expression, plan.path_projections);
 	}
 }
 
@@ -259,6 +277,34 @@ static bool PGQContainsPathFunction(const ParsedExpression &expression, const ca
 		}
 	});
 	return found;
+}
+
+//! Whether a column can be computed from the result of the operator, where the elements are not in scope: everything
+//! it reads of them must be a column reference that PGQElementReader can replace. The names are not resolved yet, so
+//! this looks at the syntax alone. The cost of an ANY CHEAPEST path is translated to an expression with a subquery.
+static bool PGQComputableFromResult(const ParsedExpression &expression) {
+	if (expression.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		return false;
+	}
+	if (expression.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expression.Cast<FunctionExpression>();
+		if (!function.GetQualifiedName().Schema().empty() || function.FunctionName() == PGQ_PATH_COST_FUNCTION) {
+			return false;
+		}
+	}
+	if (expression.GetExpressionClass() == ExpressionClass::LAMBDA) {
+		// x -> ... with an unqualified x is a lambda or the JSON operator on a column
+		auto &lambda = expression.Cast<LambdaExpression>();
+		if (lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD &&
+		    lambda.Left().GetExpressionClass() == ExpressionClass::COLUMN_REF &&
+		    lambda.Left().Cast<ColumnRefExpression>().ColumnNames().size() == 1) {
+			return false;
+		}
+	}
+	bool computable = true;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expression, [&](const ParsedExpression &child) { computable = computable && PGQComputableFromResult(child); });
+	return computable;
 }
 
 bool PGQMatchFunction::DeferPathFunctions(SubPath &subpath, const MatchExpression &ref,
@@ -288,17 +334,14 @@ bool PGQMatchFunction::DeferPathFunctions(SubPath &subpath, const MatchExpressio
 	const case_insensitive_set_t path_variables {subpath.path_variable};
 	bool has_path_function = false;
 	for (auto &column : ref.column_list) {
-		auto function_name = PGQGetPathFunctionCall(*column, path_variables).function_name;
-		if (function_name == PGQ_PATH_COST_FUNCTION) {
+		if (!PGQContainsPathFunction(*column, path_variables)) {
+			continue;
+		}
+		if (!PGQComputableFromResult(*column)) {
+			// Translated now, to the shortest-path CTE, which keeps the quantified edge with the SQL translation
 			return false;
 		}
-		if (!function_name.empty()) {
-			has_path_function = true;
-		} else if (PGQContainsPathFunction(*column, path_variables)) {
-			// The operator serves a path function that is a column of its own. Inside a larger expression it is
-			// translated now, to the shortest-path CTE, which keeps the quantified edge with the SQL translation.
-			return false;
-		}
+		has_path_function = true;
 	}
 	if (!has_path_function) {
 		return false;

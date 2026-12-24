@@ -103,20 +103,35 @@ private:
 		}
 	}
 
-	//! Whether the operator can find the destinations of the edge itself. A condition on the destination keeps the pair
-	//! mode: with few selected destinations each search stops early, while a reach runs to exhaustion. A path is
-	//! reconstructed per pair.
+	//! Whether an operator can find the destinations of the edge itself. A condition on the destination keeps the pair
+	//! mode: with few selected destinations each search stops early, while a reach runs to exhaustion.
 	bool CanReach(const PathFindingOperatorEdge &edge) const {
 		auto &destination = edge.destination_binding;
-		return allow_reach && !edge.return_path && !bound.count(destination) &&
-		       !restrictions.filtered.count(destination) && !restrictions.combined.count(destination);
+		return allow_reach && !bound.count(destination) && !restrictions.filtered.count(destination) &&
+		       !restrictions.combined.count(destination);
 	}
 
 	void AddEdge(PathFindingOperatorEdge edge) {
-		const auto operators_before = plan.edges.size();
-		Bind(edge.source_binding, operators_before);
-		edge.reach = CanReach(edge);
-		Bind(edge.destination_binding, edge.reach ? operators_before + 1 : operators_before);
+		Bind(edge.source_binding, plan.edges.size());
+		if (CanReach(edge)) {
+			if (!edge.return_path) {
+				AddReach(std::move(edge));
+				return;
+			}
+			// A path is reconstructed per pair. After another operator the pairs would be all its rows times the
+			// destination table, so a reach finds the pairs that have a path first.
+			if (!plan.edges.empty()) {
+				AddReach(edge.CopyForReach());
+			}
+		}
+		Bind(edge.destination_binding, plan.edges.size());
+		plan.edges.push_back(std::move(edge));
+	}
+
+	void AddReach(PathFindingOperatorEdge edge) {
+		edge.reach = true;
+		// The destination is joined to the vertices the operator returns
+		Bind(edge.destination_binding, plan.edges.size() + 1);
 		plan.edges.push_back(std::move(edge));
 	}
 

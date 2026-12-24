@@ -156,6 +156,9 @@ struct PathFindingOperatorEdge {
 	//! Reach mode: the operator emits [dst, len] for every vertex each source reaches, and the destination table is
 	//! joined to its result. In pair mode it answers the pairs of source and destination it is given.
 	bool reach = false;
+
+	//! The same search without the path, which another operator returns
+	PathFindingOperatorEdge CopyForReach() const;
 };
 
 //! The path-finding operators of one translated MATCH (duckpgq_path_finding_operator): what the translation
