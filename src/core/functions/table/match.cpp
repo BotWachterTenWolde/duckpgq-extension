@@ -5,6 +5,7 @@
 #include "duckpgq/core/functions/table/match_element_labels.hpp"
 #include "duckpgq/core/functions/table/match_element_rewrite.hpp"
 #include "duckpgq/core/functions/table/match_label_disjunctions.hpp"
+#include "duckpgq/core/functions/table/match_operator_columns.hpp"
 #include "duckpgq/core/functions/table/match_optional_segment.hpp"
 #include "duckpgq/core/functions/table/match_property_refs.hpp"
 #include "duckpgq/core/functions/table/match_repeated_vertex.hpp"
@@ -504,6 +505,7 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 	}
 	// After the references are resolved and checked against the variables the user wrote.
 	PGQSeparateRepeatedPathEndpoints(ref.path_patterns);
+	PGQPrepareOperatorColumns(ref, pg_table, operator_plan);
 
 	for (auto &path_pattern : ref.path_patterns) {
 		ProcessPathList(path_pattern->path_elements, conditions, final_select_node, alias_map, pg_table,

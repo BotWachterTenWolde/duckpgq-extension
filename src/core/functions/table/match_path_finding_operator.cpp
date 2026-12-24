@@ -113,18 +113,15 @@ static unique_ptr<ParsedExpression> PGQPassThroughPairs(unique_ptr<ParsedExpress
 }
 
 //! Replaces every qualified column reference in [expression] by a reference to a column of the pairs that passes it
-//! through, except those qualified by one of [outer_names], which the query after the operator resolves itself.
+//! through, except those qualified by one of [outer_names] and those to one of [column_aliases], which the query after
+//! the operator resolves itself.
 static void PGQHoistColumnRefs(unique_ptr<ParsedExpression> &expression, const case_insensitive_set_t &outer_names,
+                               const case_insensitive_set_t &column_aliases,
                                vector<unique_ptr<ParsedExpression>> &inputs) {
-	if (expression->GetExpressionClass() == ExpressionClass::SUBQUERY) {
-		// The translation does not look into a subquery, so its references cannot be passed on
-		throw NotImplementedException("A column of COLUMNS with a window function or MATCHNUM() and a subquery is "
-		                              "not supported next to a quantified edge with duckpgq_path_finding_operator; "
-		                              "set duckpgq_path_finding_operator = false");
-	}
 	if (expression->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 		auto &names = expression->Cast<ColumnRefExpression>().ColumnNames();
-		if (names.size() > 1 && !outer_names.count(names[0].GetIdentifierName())) {
+		if (names.size() > 1 && !outer_names.count(names[0].GetIdentifierName()) &&
+		    !PGQIsColumnAlias(names, column_aliases)) {
 			expression = PGQPassThroughPairs(std::move(expression), inputs);
 		}
 		return;
@@ -135,12 +132,13 @@ static void PGQHoistColumnRefs(unique_ptr<ParsedExpression> &expression, const c
 		if (!parameters.empty()) {
 			auto body_names = outer_names;
 			body_names.insert(parameters.begin(), parameters.end());
-			PGQHoistColumnRefs(lambda.RightMutable(), body_names, inputs);
+			PGQHoistColumnRefs(lambda.RightMutable(), body_names, column_aliases, inputs);
 			return;
 		}
 	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    *expression, [&](unique_ptr<ParsedExpression> &child) { PGQHoistColumnRefs(child, outer_names, inputs); });
+	ParsedExpressionIterator::EnumerateChildren(*expression, [&](unique_ptr<ParsedExpression> &child) {
+		PGQHoistColumnRefs(child, outer_names, column_aliases, inputs);
+	});
 }
 
 //! vertices(p) and element_id(p) name a vertex by its key on every route. The index route's paths hold keys; the
@@ -339,7 +337,8 @@ bool PGQMatchFunction::DeferPathFunctions(SubPath &subpath, const MatchExpressio
 		// The column is computed after the operator, from what the candidate query passes on. With a reference that
 		// cannot be passed on it is translated now, to the shortest-path CTE, which keeps the quantified edge with
 		// the SQL translation.
-		if (functions.count(PGQ_PATH_COST_FUNCTION) || PGQHasUnresolvedReference(*column, path_variables)) {
+		if (functions.count(PGQ_PATH_COST_FUNCTION) ||
+		    PGQHasUnresolvedReference(*column, plan.column_aliases, plan.match_path_variables)) {
 			return false;
 		}
 		has_path_function = true;
@@ -408,11 +407,12 @@ void PGQMatchFunction::PlanPathFindingReach(PathFindingOperatorPlan &plan, const
 	// A column that uses the destination together with another element, or a subquery, whose references are not known
 	// here, keeps the pair mode. The match number (a window function) counts the rows after the operator, one per
 	// match, and keeps it with anything but the destination. A path function reads the operator's result only.
-	const case_insensitive_set_t path_variables {result.path_variable};
+	const auto &path_variables = plan.match_path_variables;
 	for (auto &column : ref.column_list) {
 		bool after_operator = PGQReferencesBinding(*column, result.destination_binding) || PGQContainsWindow(*column);
-		if (PGQHasUnresolvedReference(*column, path_variables) ||
-		    (after_operator && PGQReferencesOtherThan(*column, result.destination_binding, path_variables))) {
+		if (PGQHasUnresolvedReference(*column, plan.column_aliases, path_variables) ||
+		    (after_operator &&
+		     PGQReferencesOtherThan(*column, result.destination_binding, plan.column_aliases, path_variables))) {
 			pinned = true;
 		}
 	}
@@ -502,10 +502,12 @@ static string PGQOperatorLengthSQL(const PathFindingOperatorResult &operator_res
 //! Turns [columns], the COLUMNS clause, into the select list of the query after the operator, and returns the columns
 //! that the candidate query passes to it. The candidate query holds the pairs, also those without a path, so what
 //! depends on the matches (a path function, a window function, an aggregate) is computed after the operator. Only a
-//! column whose references cannot be passed on is computed before it.
+//! column whose references cannot be passed on is computed before it; PGQPrepareOperatorColumns and DeferPathFunctions
+//! made sure that nothing in it depends on the matches or on another column.
 static vector<unique_ptr<ParsedExpression>> PGQComputeAfterOperator(vector<unique_ptr<ParsedExpression>> &columns,
-                                                                    const PathFindingOperatorResult &operator_result,
-                                                                    const string &reach_binding) {
+                                                                    const PathFindingOperatorPlan &plan) {
+	const auto &operator_result = *plan.result;
+	const auto &reach_binding = plan.reach_binding;
 	const auto result_column = DuckPGQSQL::Column(operator_result.alias, string(PATH_FINDING_PAIRS_ALIAS));
 	const auto length_sql = PGQOperatorLengthSQL(operator_result);
 	PGQPathFunctionTranslator translate = [&](const string &function_name) {
@@ -524,11 +526,11 @@ static vector<unique_ptr<ParsedExpression>> PGQComputeAfterOperator(vector<uniqu
 	vector<unique_ptr<ParsedExpression>> inputs;
 	for (auto &column : columns) {
 		const auto alias = PGQEnsureColumnAlias(*column);
-		const bool has_path_function = PGQReplacePathFunctions(column, path_variables, translate);
-		if (!has_path_function && !PGQContainsWindow(*column) && PGQHasUnresolvedReference(*column, {})) {
+		if (PGQHasUnresolvedReference(*column, plan.column_aliases, path_variables)) {
 			column = PGQPassThroughPairs(std::move(column), inputs);
 		} else {
-			PGQHoistColumnRefs(column, outer_names, inputs);
+			PGQReplacePathFunctions(column, path_variables, translate);
+			PGQHoistColumnRefs(column, outer_names, plan.column_aliases, inputs);
 		}
 		column->SetAlias(Identifier(alias));
 	}
@@ -565,7 +567,7 @@ unique_ptr<SelectNode> PGQMatchFunction::FinishPathFindingOperator(unique_ptr<Se
 			    return PGQReferencesBinding(*column, reach_binding);
 		    });
 	}
-	auto inputs = PGQComputeAfterOperator(column_list, operator_result, reach_binding);
+	auto inputs = PGQComputeAfterOperator(column_list, plan);
 
 	final_select_node->where_clause = CreateWhereClause(conditions);
 	final_select_node->select_list.clear();

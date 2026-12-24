@@ -178,6 +178,11 @@ struct PathFindingOperatorPlan {
 	case_insensitive_set_t path_projections;
 	//! The path variable of the subpath that is being processed, empty outside one
 	string path_variable;
+	//! The path variables of the whole MATCH (PGQPrepareOperatorColumns)
+	case_insensitive_set_t match_path_variables;
+	//! The names by which a column of COLUMNS can refer to the alias of another one, `x` and `alias.x`
+	//! (PGQPrepareOperatorColumns). Such a reference is resolved where the columns are computed, after the operator.
+	case_insensitive_set_t column_aliases;
 	//! Reach mode: the destination variable that is joined back on the operator's output, empty in pair mode
 	string reach_binding;
 

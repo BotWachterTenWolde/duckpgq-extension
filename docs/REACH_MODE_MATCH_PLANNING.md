@@ -52,9 +52,10 @@ known. It chooses reach mode when none of the following holds; each of them keep
    it refers to the destination.
 3. **A column uses the destination together with another element**, for example `a.id + b.id`, or a **window
    function** (which `MATCHNUM()` is by then) together with another element than the destination, or it **has a
-   reference that the translation cannot resolve**: one inside a subquery or an unqualified name, which may be a
-   property of the destination (`PGQHasUnresolvedReference`). A path function uses no element, so
-   `path_length(p) * 2`, `path_length(p) + a.id` and `path_length(p) + b.id` are all served by reach mode.
+   reference that the translation cannot resolve**: one inside a subquery or an unqualified name that belongs to
+   more than one element or to none (`PGQHasUnresolvedReference`). A path function uses no element, so
+   `path_length(p) * 2`, `path_length(p) + a.id` and `path_length(p) + b.id` are all served by reach mode. A
+   reference to the alias of another column counts for nothing here: that column is judged itself.
 4. **The path is used**: `element_id(p)`, `vertices(p)` or `edges(p)` occurs in a column, also inside a larger
    expression (`DeferPathFunctions` records it). A path is reconstructed per pair; the reach result has distances
    only. `path_length(p)` alone is served by reach mode.
@@ -107,10 +108,15 @@ candidate:  SELECT <a's key or rowid> AS src, <the same> AS dst, <inputs>
   `result[2]` in reach mode, wherever it stands in the expression. What depends on the matches cannot be computed
   before the operator: the candidate query holds the sources, or the pairs with those without a path, so a window
   function (`MATCHNUM()` is `row_number() OVER ()` by then) or an aggregate would range over the wrong rows there.
-- A column with a reference that cannot be resolved (section 2, rule 3) is computed in the candidate query and
-  passed through as a whole. Together with a path function in the same column it cannot be, so `DeferPathFunctions`
-  leaves such a `MATCH` to the SQL translation; together with a window function a subquery raises a
-  `NotImplementedException`.
+- Unqualified names are resolved before the operator is planned (`PGQPrepareOperatorColumns` in
+  `match_operator_columns.cpp`), in the order of DuckDB's binder. A column of exactly one element table is qualified
+  with its variable. A name that no element table has can be the alias of another column (`a.id AS x, x + 1 AS y`);
+  it stays as written and is resolved in the outer query, where that column is.
+- A column with a reference that is still unresolved (section 2, rule 3) is computed in the candidate query and
+  passed through as a whole. That is not possible when it also needs the outer query: with a path function in the
+  same column `DeferPathFunctions` leaves the path to the SQL translation, and with a window function or a reference
+  to an alias in the same column, or an aggregate in any column, `PGQPrepareOperatorColumns` leaves the whole
+  `MATCH` to it.
 - The destination table is joined only when a column uses it. A query that projects nothing of the destination, such
   as a count per source, has no join.
 - The join column is the vertex key over an index and `rowid` on the build route, matching what the operator
