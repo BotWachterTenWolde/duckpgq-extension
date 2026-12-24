@@ -130,39 +130,37 @@ struct OptionalMatches {
 };
 
 //! One quantified edge that the path-finding operator searches instead of the CSR functions of the SQL translation.
-struct PathFindingOperatorResult {
-	unique_ptr<ParsedExpression> source_expression;
-	unique_ptr<ParsedExpression> destination_expression;
+struct PathFindingOperatorEdge {
+	//! The vertex variables the edge runs from and to
+	string source_binding;
+	string destination_binding;
+	//! The columns of their tables that identify a vertex to the operator: the vertex key over an index, rowid on the
+	//! build route
+	string source_column;
+	string destination_column;
+	//! Build route: the endpoints of the edges the CSR is built from; null over an index
 	unique_ptr<TableRef> endpoint_input;
-	string endpoint_alias;
-	string alias;
-	string path_variable;
-	//! Output aliases under which path functions of p are projected, with the function name (path_length,
-	//! element_id, vertices, edges); the operator runs once and the outer query derives every projection
-	vector<std::pair<string, string>> projected_aliases;
 	string cache_key;
-	idx_t vertex_count;
-	idx_t edge_count;
+	idx_t vertex_count = 0;
+	idx_t edge_count = 0;
 	int64_t lower;
 	int64_t upper;
+	//! The path variable of the subpath of this edge, empty without one
+	string path_variable;
 	//! The operator returns the path as [v0, e0, v1, ..., vk] instead of the length
 	bool return_path = false;
-	//! The destination element of the pattern, its table, and the column the operator's dst value joins on
-	//! (the vertex key over an index, rowid on the build route); decided after the whole pattern is known
-	string destination_binding;
-	shared_ptr<PropertyGraphTable> destination_table;
-	string destination_join_column;
 	//! Build route: the values of duckpgq_path_vertex_keys that turn the path's vertex row ids into keys, see
 	//! PGQMatchFunction::PathWithVertexKeys (empty when the path keeps them: over an index the operator returns keys
 	//! already)
 	vector<string> vertex_key_values;
-	//! Reach mode: the destination is unbound or only filtered, so the operator emits [dst, len] for every
-	//! vertex each source reaches and the destination table is joined back in the outer query
+	//! Reach mode: the operator emits [dst, len] for every vertex each source reaches, and the destination table is
+	//! joined to its result. In pair mode it answers the pairs of source and destination it is given.
 	bool reach = false;
 };
 
-//! The path-finding operator of one translated MATCH (duckpgq_path_finding_operator): what the translation
-//! collects while it walks the pattern and what FinishPathFindingOperator turns into the operator queries.
+//! The path-finding operators of one translated MATCH (duckpgq_path_finding_operator): what the translation
+//! collects while it walks the pattern, the order PlanPathFindingOrder gives them, and what FinishPathFindingOperator
+//! turns into the operator queries.
 struct PathFindingOperatorPlan {
 	PathFindingOperatorPlan(ClientContext &context_p, bool setting_p, bool allowed_p)
 	    : context(context_p), enabled(setting_p && allowed_p), defer_path_functions(setting_p && allowed_p) {
@@ -173,19 +171,31 @@ struct PathFindingOperatorPlan {
 	//! Whether the path functions of a named subpath wait until the pattern is processed, when it is known whether
 	//! the operator serves the subpath
 	bool defer_path_functions;
-	//! The quantified edge the operator searches, once the translation has met one it takes; at most one per MATCH
-	unique_ptr<PathFindingOperatorResult> result;
+	//! The quantified edges the operator searches: in the order of the pattern at first, then in the order they run
+	vector<PathFindingOperatorEdge> edges;
+	//! The vertex variables whose table is joined after an operator, with the number of operators that run before
+	case_insensitive_map_t<idx_t> late_elements;
 	//! Named subpaths whose path functions wait, see defer_path_functions
 	vector<SubPath *> deferred_subpaths;
 	//! Path variables whose elements are projected (element_id, vertices, edges); their operator returns paths
 	case_insensitive_set_t path_projections;
 	//! The path variable of the subpath that is being processed, empty outside one
 	string path_variable;
-	//! Reach mode: the destination variable that is joined back on the operator's output, empty in pair mode
-	string reach_binding;
 
-	bool IsReachDestination(const string &binding) const {
-		return !reach_binding.empty() && StringUtil::CIEquals(binding, reach_binding);
+	//! The number of operators that run before the table of [binding] is joined
+	idx_t Level(const string &binding) const {
+		auto entry = late_elements.find(binding);
+		return entry == late_elements.end() ? 0 : entry->second;
+	}
+	//! The path variables whose paths the operators search
+	case_insensitive_set_t ServedPaths() const {
+		case_insensitive_set_t result;
+		for (auto &edge : edges) {
+			if (!edge.path_variable.empty()) {
+				result.insert(edge.path_variable);
+			}
+		}
+		return result;
 	}
 };
 
@@ -311,24 +321,29 @@ public:
 	                                           unique_ptr<SelectNode> &final_select_node,
 	                                           vector<unique_ptr<ParsedExpression>> &conditions, PathFindingCSRs &csrs,
 	                                           PathFindingOperatorPlan &plan);
-	//! Chooses the reach mode when the destination of the operator's edge is unbound or only filtered
-	static void PlanPathFindingReach(PathFindingOperatorPlan &plan, const MatchExpression &ref,
-	                                 const vector<unique_ptr<ParsedExpression>> &conditions,
-	                                 const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map,
-	                                 const OptionalMatches &optional_matches);
-	//! A path function of a path the operator serves becomes a placeholder column; returns whether it did
-	static bool ProjectOperatorPathFunction(FunctionExpression &function, PathFindingOperatorPlan &plan,
-	                                        vector<unique_ptr<ParsedExpression>> &final_column_list);
-	//! Wraps the translated MATCH, the candidate pairs, in the queries that run the operator and filter its result
-	static unique_ptr<SelectNode> FinishPathFindingOperator(unique_ptr<SelectNode> final_select_node,
-	                                                        vector<unique_ptr<ParsedExpression>> final_column_list,
-	                                                        vector<unique_ptr<ParsedExpression>> &conditions,
-	                                                        PathFindingOperatorPlan &plan);
 	//! The tables and key columns that turn the vertex row ids of the path of [subpath] into keys, empty when the
 	//! path keeps row ids; PathWithVertexKeys applies them to a path of the SQL translation
 	static vector<string> PathVertexKeyValues(SubPath &subpath, CreatePropertyGraphInfo &pg_table);
 	static unique_ptr<ParsedExpression> PathWithVertexKeys(unique_ptr<ParsedExpression> path,
 	                                                       const vector<string> &values, bool interleaved);
+
+	// match_path_finding_order.cpp
+
+	//! Decides the order in which the operators of the plan run, when each vertex table is joined, and which operators
+	//! run in reach mode. conditions and the COLUMNS of ref are what the translated MATCH reads.
+	static void PlanPathFindingOrder(PathFindingOperatorPlan &plan, MatchExpression &ref,
+	                                 vector<unique_ptr<ParsedExpression>> &conditions,
+	                                 const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map,
+	                                 const OptionalMatches &optional_matches);
+
+	// match_path_finding_queries.cpp
+
+	//! Wraps the translated MATCH, which joins the elements that are not joined late, in the queries that run the
+	//! operators and the one that computes column_list
+	static unique_ptr<SelectNode> FinishPathFindingOperator(
+	    unique_ptr<SelectNode> final_select_node, vector<unique_ptr<ParsedExpression>> column_list,
+	    vector<unique_ptr<ParsedExpression>> conditions,
+	    const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map, PathFindingOperatorPlan &plan);
 
 	// match_cheapest_path.cpp
 

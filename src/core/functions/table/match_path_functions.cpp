@@ -1,8 +1,8 @@
 #include "duckpgq/core/functions/table/match.hpp"
 #include "duckpgq/core/option/duckpgq_option.hpp"
 #include "duckpgq/core/functions/table/match_cheapest_path.hpp"
-#include "duckpgq/core/functions/table/match_element_rewrite.hpp"
 #include "duckpgq/core/functions/table/match_path_finding.hpp"
+#include "duckpgq/core/functions/table/match_path_functions.hpp"
 
 #include "duckpgq/parser/subpath_element.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
@@ -11,8 +11,6 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
-
-#include <functional>
 
 namespace duckdb {
 
@@ -70,14 +68,6 @@ static unique_ptr<ParsedExpression> PGQFixedLengthPathFunctionExpression(const s
 	return PGQMatchFunction::PathWithVertexKeys(PGQRowidList(std::move(rowids)), vertex_key_values, true);
 }
 
-//! Builds the translation of a call of the path function named by its argument (in lower case).
-using PGQPathFunctionTranslator = std::function<unique_ptr<ParsedExpression>(const string &function_name)>;
-
-// Declared ahead of its definition below because it and PGQReplacePathFunctionsInLambda call each other.
-static bool PGQReplacePathFunctions(unique_ptr<ParsedExpression> &expression,
-                                    const case_insensitive_set_t &path_variables,
-                                    const PGQPathFunctionTranslator &translate);
-
 // Replaces the path-function calls in the body of [lambda], in which its parameters shadow the path variables of the
 // same name, as in PGQRewriteLambda.
 static bool PGQReplacePathFunctionsInLambda(LambdaExpression &lambda, const case_insensitive_set_t &path_variables,
@@ -98,15 +88,12 @@ static bool PGQReplacePathFunctionsInLambda(LambdaExpression &lambda, const case
 	return PGQReplacePathFunctions(lambda.RightMutable(), body_variables, translate);
 }
 
-// Replaces every call of a path function on [path_variables] in [expression], nested calls included, by what
-// [translate] builds for it. Returns whether a call was replaced.
-static bool PGQReplacePathFunctions(unique_ptr<ParsedExpression> &expression,
-                                    const case_insensitive_set_t &path_variables,
-                                    const PGQPathFunctionTranslator &translate) {
+bool PGQReplacePathFunctions(unique_ptr<ParsedExpression> &expression, const case_insensitive_set_t &path_variables,
+                             const PGQPathFunctionTranslator &translate) {
 	auto call = PGQGetPathFunctionCall(*expression, path_variables);
 	if (!call.function_name.empty()) {
 		auto alias = expression->GetAlias();
-		expression = translate(call.function_name);
+		expression = translate(call);
 		expression->SetAlias(alias);
 		return true;
 	}
@@ -132,7 +119,8 @@ void PGQMatchFunction::CheckNamedSubpath(SubPath &subpath, MatchExpression &orig
 	// Without the setting they list rowids.
 	const auto vertex_key_values =
 	    GetPathFindingOption(operator_plan.context) ? PathVertexKeyValues(subpath, pg_table) : vector<string>();
-	PGQPathFunctionTranslator translate = [&](const string &function_name) {
+	PGQPathFunctionTranslator translate = [&](const PGQPathFunctionCall &call) {
+		auto &function_name = call.function_name;
 		if (function_name == PGQ_PATH_COST_FUNCTION) {
 			throw BinderException("path_cost(%s) requires an ANY CHEAPEST path pattern", subpath.path_variable);
 		}
@@ -146,7 +134,8 @@ void PGQMatchFunction::CheckNamedSubpath(SubPath &subpath, MatchExpression &orig
 	};
 	if (PGQIsCheapestPath(subpath.path_list)) {
 		// The search of ANY CHEAPEST computes the cost of the cheapest walk, not the walk itself.
-		translate = [&](const string &function_name) {
+		translate = [&](const PGQPathFunctionCall &call) {
+			auto &function_name = call.function_name;
 			if (function_name != PGQ_PATH_COST_FUNCTION) {
 				throw NotImplementedException("%s(%s) of the ANY CHEAPEST path %s is not supported; path_cost(%s) "
 				                              "gives its cost",
