@@ -1,6 +1,7 @@
 #include "duckpgq/core/functions/table/match.hpp"
 #include "duckpgq/core/functions/table/match_cheapest_path.hpp"
 #include "duckpgq/core/functions/table/match_element_rewrite.hpp"
+#include "duckpgq/core/functions/table/match_operator_columns.hpp"
 #include "duckpgq/core/functions/table/match_path_functions.hpp"
 
 #include "duckpgq/core/index/csr_index.hpp"
@@ -101,92 +102,6 @@ static unique_ptr<SubqueryRef> CreatePathFindingEndpointSubquery(const PropertyG
 	return DuckPGQSQL::ParseSubqueryRef(query.str(), alias, "DuckPGQ undirected path-finding endpoint input");
 }
 
-//! Whether [expression] contains a subquery. The expression iterator does not enter one, so what a subquery
-//! references is not known to the translation.
-static bool PGQContainsSubquery(const ParsedExpression &expression) {
-	if (expression.GetExpressionClass() == ExpressionClass::SUBQUERY) {
-		return true;
-	}
-	bool found = false;
-	ParsedExpressionIterator::EnumerateChildren(
-	    expression, [&](const ParsedExpression &child) { found = found || PGQContainsSubquery(child); });
-	return found;
-}
-
-//! Whether [expression] contains a window function, which is what MATCHNUM() is rewritten to: a number per row of
-//! the query it is evaluated in.
-static bool PGQContainsWindow(const ParsedExpression &expression) {
-	if (expression.GetExpressionClass() == ExpressionClass::WINDOW) {
-		return true;
-	}
-	bool found = false;
-	ParsedExpressionIterator::EnumerateChildren(
-	    expression, [&](const ParsedExpression &child) { found = found || PGQContainsWindow(child); });
-	return found;
-}
-
-//! The name of a column of COLUMNS in the result, set as its alias when it has none.
-static string PGQEnsureColumnAlias(ParsedExpression &column) {
-	string alias = column.GetAlias().GetIdentifierName();
-	if (alias.empty()) {
-		if (column.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
-			alias = column.Cast<ColumnRefExpression>().ColumnNames().back().GetIdentifierName();
-		} else {
-			alias = column.GetName().GetIdentifierName();
-		}
-		column.SetAlias(Identifier(alias));
-	}
-	return alias;
-}
-
-//! The unqualified names that the left side of [lambda] declares: its parameters, or nothing when the arrow is the JSON
-//! operator on a qualified column or another expression.
-static vector<string> PGQLambdaParameters(const LambdaExpression &lambda) {
-	string error;
-	vector<string> parameters;
-	for (auto &parameter : lambda.ExtractColumnRefExpressions(error)) {
-		auto &names = parameter.get().Cast<ColumnRefExpression>().ColumnNames();
-		if (names.size() > 1) {
-			return {};
-		}
-		parameters.push_back(names[0].GetIdentifierName());
-	}
-	return parameters;
-}
-
-//! Whether [expression] has a reference that cannot be passed on to the query after the operator: one inside a
-//! subquery, a star, or an unqualified name other than [local_names] and the parameters of a lambda around it. The
-//! left side of `x -> ...` counts as such a name, since it may be a JSON column as well as a parameter.
-static bool PGQHasUnresolvedReference(const ParsedExpression &expression, const case_insensitive_set_t &local_names) {
-	switch (expression.GetExpressionClass()) {
-	case ExpressionClass::SUBQUERY:
-	case ExpressionClass::STAR:
-		return true;
-	case ExpressionClass::COLUMN_REF: {
-		auto &names = expression.Cast<ColumnRefExpression>().ColumnNames();
-		return names.size() < 2 && !local_names.count(names[0].GetIdentifierName());
-	}
-	case ExpressionClass::LAMBDA: {
-		auto &lambda = expression.Cast<LambdaExpression>();
-		if (lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD) {
-			break;
-		}
-		auto body_names = local_names;
-		for (auto &parameter : PGQLambdaParameters(lambda)) {
-			body_names.insert(parameter);
-		}
-		return PGQHasUnresolvedReference(lambda.Right(), body_names);
-	}
-	default:
-		break;
-	}
-	bool found = false;
-	ParsedExpressionIterator::EnumerateChildren(expression, [&](const ParsedExpression &child) {
-		found = found || PGQHasUnresolvedReference(child, local_names);
-	});
-	return found;
-}
-
 //! Adds [expression] to [inputs], the columns of the candidate query, and returns the reference to it in the pairs.
 static unique_ptr<ParsedExpression> PGQPassThroughPairs(unique_ptr<ParsedExpression> expression,
                                                         vector<unique_ptr<ParsedExpression>> &inputs) {
@@ -226,38 +141,6 @@ static void PGQHoistColumnRefs(unique_ptr<ParsedExpression> &expression, const c
 	}
 	ParsedExpressionIterator::EnumerateChildren(
 	    *expression, [&](unique_ptr<ParsedExpression> &child) { PGQHoistColumnRefs(child, outer_names, inputs); });
-}
-
-//! Whether [expression] has a column reference that is not a column of [binding]. The argument of a path function on
-//! one of [path_variables] is no column.
-static bool PGQReferencesOtherThan(const ParsedExpression &expression, const string &binding,
-                                   const case_insensitive_set_t &path_variables) {
-	if (!PGQGetPathFunctionCall(expression, path_variables).function_name.empty()) {
-		return false;
-	}
-	if (expression.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
-		auto &names = expression.Cast<ColumnRefExpression>().ColumnNames();
-		return names.size() < 2 || !StringUtil::CIEquals(names[0].GetIdentifierName(), binding);
-	}
-	bool found = false;
-	ParsedExpressionIterator::EnumerateChildren(expression, [&](const ParsedExpression &child) {
-		found = found || PGQReferencesOtherThan(child, binding, path_variables);
-	});
-	return found;
-}
-
-static bool PGQReferencesBinding(const ParsedExpression &expression, const string &binding) {
-	if (expression.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
-		auto &names = expression.Cast<ColumnRefExpression>().ColumnNames();
-		return names.size() >= 2 && StringUtil::CIEquals(names[0].GetIdentifierName(), binding);
-	}
-	bool found = false;
-	ParsedExpressionIterator::EnumerateChildren(expression, [&](const ParsedExpression &child) {
-		if (!found) {
-			found = PGQReferencesBinding(child, binding);
-		}
-	});
-	return found;
 }
 
 //! vertices(p) and element_id(p) name a vertex by its key on every route. The index route's paths hold keys; the
