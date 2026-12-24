@@ -272,7 +272,8 @@ sqllogictest runs each statement from its printed text (`test/sql/grammar_extens
   `Heterogeneous` forms (edge tables between two vertex tables, numbered by `PathFindingSourceCountSQL` /
   `PathFindingVertexCountSQL`), `CSRFilteredEdgesSQL` for a CSR over filtered edges, `EdgeEndpointsJoinSQL` (the
   join of edges to their source and destination vertices on all key columns, which every builder uses), and the
-  `CSR` class itself.
+  `CSR` class itself. The builders share `CSRQuerySQL`, whose outer SELECT creates the CSR also when the
+  optimizer proves the join of the edges empty and drops it.
   In `match_path_finding.cpp`, `GetPathFindingCSR` shares one CSR between quantified edges with the same table, direction and
   filter.
 - **Weighted searches.** `weighted_csr.hpp`, for the table functions (`dijkstra`, `bellman_ford`, `astar`): `GetNumericProperty`
