@@ -398,15 +398,14 @@ void PGQPlanVertexElimination(VertexEliminationPlanner &vertex_elimination,
 }
 
 // Adds to from_clause the element tables that are not eliminated, the null rows of the {0,0} edges and the LEFT JOINs
-// of the optional segments. The destination of the path-finding operator's reach mode is joined by the operator's
-// outer query instead.
+// of the optional segments. A vertex that is joined after a path-finding operator is left to the operator's queries.
 void PGQAppendElementTables(unique_ptr<TableRef> &from_clause, MatchExpression &ref,
                             const case_insensitive_map_t<shared_ptr<PropertyGraphTable>> &alias_map,
                             CreatePropertyGraphInfo &pg_table, const VertexEliminationPlanner &vertex_elimination,
                             OptionalMatches &optional_matches, const PathFindingOperatorPlan &operator_plan) {
 	for (auto &table_alias_entry : alias_map) {
 		if (vertex_elimination.IsEliminated(table_alias_entry.first) ||
-		    operator_plan.IsReachDestination(table_alias_entry.first)) {
+		    operator_plan.Level(table_alias_entry.first) > 0) {
 			continue;
 		}
 		auto table_ref =
@@ -419,10 +418,8 @@ void PGQAppendElementTables(unique_ptr<TableRef> &from_clause, MatchExpression &
 	}
 }
 
-// The select list of the translation, from the COLUMNS clause. A path function the path-finding operator answers is
-// projected from the operator's result.
-vector<unique_ptr<ParsedExpression>> PGQSelectList(vector<unique_ptr<ParsedExpression>> &column_list,
-                                                   PathFindingOperatorPlan &operator_plan) {
+// The select list of the translation, from the COLUMNS clause.
+vector<unique_ptr<ParsedExpression>> PGQSelectList(vector<unique_ptr<ParsedExpression>> &column_list) {
 	vector<unique_ptr<ParsedExpression>> final_column_list;
 
 	for (auto &expression : column_list) {
@@ -443,9 +440,6 @@ vector<unique_ptr<ParsedExpression>> PGQSelectList(vector<unique_ptr<ParsedExpre
 		// Handle FunctionExpression.
 		auto *function_ref = dynamic_cast<FunctionExpression *>(expression.get());
 		if (function_ref != nullptr) {
-			if (PGQMatchFunction::ProjectOperatorPathFunction(*function_ref, operator_plan, final_column_list)) {
-				continue;
-			}
 			if (function_ref->FunctionName() == "path_length") {
 				if (function_ref->GetArgumentsMutable().empty()) {
 					continue;
@@ -523,17 +517,16 @@ unique_ptr<SelectNode> PGQMatchFunction::TranslateMatch(ClientContext &context, 
 	PGQExpandColumnStars(ref, element_tables);
 	VertexEliminationPlanner vertex_elimination(context, vertex_joins, alias_map, pg_table.verified);
 	PGQPlanVertexElimination(vertex_elimination, ref.column_list, conditions, optional_matches);
-	PlanPathFindingReach(operator_plan, ref, conditions, alias_map, optional_matches);
+	PlanPathFindingOrder(operator_plan, ref, conditions, alias_map, optional_matches);
 	PGQAppendElementTables(final_select_node->from_table, ref, alias_map, pg_table, vertex_elimination,
 	                       optional_matches, operator_plan);
 
-	auto final_column_list = PGQSelectList(ref.column_list, operator_plan);
-	if (operator_plan.result) {
-		return FinishPathFindingOperator(std::move(final_select_node), std::move(final_column_list), conditions,
-		                                 operator_plan);
+	if (!operator_plan.edges.empty()) {
+		return FinishPathFindingOperator(std::move(final_select_node), std::move(ref.column_list),
+		                                 std::move(conditions), alias_map, operator_plan);
 	}
 	final_select_node->where_clause = CreateWhereClause(conditions);
-	final_select_node->select_list = std::move(final_column_list);
+	final_select_node->select_list = PGQSelectList(ref.column_list);
 	return final_select_node;
 }
 

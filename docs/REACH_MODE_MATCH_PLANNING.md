@@ -1,30 +1,35 @@
-# Reach mode in the translation of MATCH
+# The path-finding operator in the translation of MATCH
 
-With `duckpgq_path_finding_operator` on, the translation of `GRAPH_TABLE` hands one quantified edge of a
-`MATCH` to the path-finding operator instead of translating it to SQL. The operator answers it in one of two ways:
+With `duckpgq_path_finding_operator` on, the translation of `GRAPH_TABLE` hands the quantified edges of a
+`MATCH` to the path-finding operator instead of translating them to SQL, each to an operator of its own. An operator
+answers its edge in one of two ways:
 
-- **Pair mode.** The translated `MATCH` yields the candidate pairs (source, destination), and the operator returns
+- **Pair mode.** The query under the operator yields the candidate pairs (source, destination), and the operator returns
   the length of the shortest path, or the path itself, for each pair.
-- **Reach mode.** The translated `MATCH` yields the sources only, and the operator returns every vertex each source
+- **Reach mode.** The query under the operator yields the sources only, and the operator returns every vertex each source
   reaches, with its distance. The destination table is joined to that result afterwards.
 
 For a pattern such as `(a WHERE a.id IN (...))-[e:Knows]->{1,4}(b)` the pair list is the cross product of the
 selected sources with every row of `b`, although the search from a source finds all of its destinations by itself.
-Reach mode exists to skip that list. This note describes when the translation takes it and what it generates. The
-code is in `src/core/functions/table/match_path_finding_operator.cpp`: `PlanPathFindingOperator` decides whether
-the operator takes the edge, `PlanPathFindingReach` chooses the mode, and `FinishPathFindingOperator` builds the
-queries.
+Reach mode exists to skip that list. This note describes when the translation takes it, in which order several
+operators run, and what it generates. The code is in `src/core/functions/table/`: `PlanPathFindingOperator`
+(`match_path_finding_operator.cpp`) decides whether the operator takes an edge, `PlanPathFindingOrder`
+(`match_path_finding_order.cpp`) chooses the order and the modes, and `FinishPathFindingOperator`
+(`match_path_finding_queries.cpp`) builds the queries. What an expression reads of the elements, on which all of it
+depends, is found by `PGQElementReader` (`match_element_reads.cpp`).
 
 ## 1. When the operator takes the edge
 
-Reach mode is only considered for an edge the operator takes. `PlanPathFindingOperator` takes a quantified edge when
+`PlanPathFindingOperator` takes a quantified edge when
 
-- the `MATCH` has one branch (the branches of a label disjunction or of a `{0,1}` edge keep the SQL translation) and
-  no other edge of it went to the operator;
+- the `MATCH` has one branch (the branches of a label disjunction or of a `{0,1}` edge keep the SQL translation);
 - the edge points right (`->`) or is undirected (`-`), and has no `WHERE` of its own and no sublabel (a sublabel
   of a quantified edge is translated to such a `WHERE`);
 - the quantifier's lower bound is 0 or 1 (`*`, `+`, `{0,n}`, `{1,n}`);
-- both ends of the edge table are the same vertex table.
+- both ends of the edge table are the same vertex table;
+- the path functions of its path, if there are any, can be computed from the operator's result: the path is that one
+  edge between two vertices, and no column combines a path function with a subquery, a function called on a column
+  (`b.name.lower()`) or `path_cost`. Otherwise a shortest-path CTE of the SQL translation computes the path.
 
 A lower bound is met by the shortest walk at least that long (`docs/SQLPGQ_CONFORMANCE.md`, G035). With a lower
 bound of 1 that is the shortest path between two different vertices, and for a vertex and itself the shortest cycle
@@ -39,26 +44,42 @@ the open transaction inserted has a row id outside the range of the table until 
 raises a `NotImplementedException` while the vertex table has such rows (the SQL translation numbers vertices by
 row id as well); the index route answers the query.
 
-## 2. The rule
+## 2. The order and the modes
 
-`PlanPathFindingReach` runs after the whole pattern is processed, when all conditions and the destination's use are
-known. It chooses reach mode when none of the following holds; each of them keeps the pair mode.
+`PlanPathFindingOrder` runs after the whole pattern is processed, when all conditions and columns are known. Each
+operator runs over the rows that the operators before it leave. The table of a vertex is joined just before the first
+operator that needs it (`PathFindingOperatorPlan::late_elements`), so that an operator is not given the product of its
+own candidates with those of the others. In `(a WHERE a.id = 1)-[k]->*(b), (c WHERE c.id = 2)-[l]->*(b)`,
+the first operator reaches every `b` from `a`, and the second is given the pairs of `c` with those `b`.
+
+Joined before the first operator, in the translated `MATCH`, are the elements that are no endpoint of an operator's
+edge, and the endpoints that a condition ties to another element: a comparison of two variables, or a fixed edge at
+that vertex. All of them are when an expression can read any element (a subquery, or an unqualified name that is a
+column of an element table), or when the `MATCH` has an optional segment.
+
+A vertex is bound once its table is joined. The next edge is the one that costs least by these rules, in this order:
+
+1. an edge with a bound end comes before one without, which would multiply the rows by its own;
+2. the edge with the more restricted ends: a bound vertex counts 0, one with a condition of its own 1, any other 2;
+3. the edge with the more restricted source;
+4. the order of the pattern.
+
+These are rules over the pattern; no cardinality is estimated.
+
+An operator runs in reach mode when its destination is not bound yet and none of the following holds; each of them
+keeps the pair mode.
 
 1. **A condition references the destination.** Any predicate on the destination variable counts, a key lookup
    (`b.id = 5`) as much as any other (`b.city = 'B'`), and so does the join of a further edge that continues from
    the destination. With few selected destinations each search stops early in pair mode, while a reach runs to
    exhaustion and is filtered afterwards.
-2. **A condition contains a subquery.** The translation does not look into a subquery, so it cannot know whether
-   it refers to the destination.
-3. **A column uses the destination together with another element**, for example `a.id + b.id`, or **contains a
-   subquery**. In reach mode a column is computed either before the operator, without the destination table, or
-   after it, from the destination table alone. `MATCHNUM()` numbers the matches, which are the rows after the
-   operator, so a column with it is of the second kind and keeps the pair mode when it also uses another element
-   (`matchnum() + a.id`). `MATCHNUM()` is a window function by then, and the same holds for any window function
-   in `COLUMNS`.
+2. **An expression can read any element**, as above.
+3. **A column uses the destination together with another element**, for example `a.id + b.id`, or it uses another
+   element in a window function, `matchnum() + a.id`. `MATCHNUM()` is a window function by then.
 4. **The path is projected**: `element_id(p)`, `vertices(p)` or `edges(p)` is a column (`CollectPathProjections`).
    A path is reconstructed per pair; the reach result has distances only. `path_length(p)` alone is served by reach
-   mode.
+   mode. When another operator ran before, the pairs would be all its rows times the destination table, so two
+   operators serve the edge: a reach finds the pairs that have a path, and the second returns the paths of these.
 5. **The `MATCH` has an optional segment.** The conditions of an optional segment are kept apart from the ones this
    rule examines.
 6. **The source and the destination are the same variable** (a self pattern).
@@ -68,30 +89,29 @@ parameter, on by default, not a setting.
 
 ## 3. The generated queries
 
-Pair mode, for `(a)-[e]->{l,u}(b)`:
+The translated `MATCH` is query 0. Around it come two queries per operator: one that runs operator `k`, and one, query
+`k`, that keeps the rows with a path, joins the vertices whose table is joined after `k` operators, and hands on what
+the queries around it need. The last one is the outermost and computes `COLUMNS`.
 
 ```
-outer:      SELECT * EXCLUDE (pair columns, result) REPLACE (<path functions derived from the result>,
-                                                             <columns with a window function>)
-            FROM pairs WHERE <length> BETWEEN l AND u
-operator:   SELECT candidate.*, iterativelengthoperator(src, dst, <graph>) AS result      -- shortestpathoperator
-            FROM candidate [, endpoints]                                                 -- when a path is projected
-candidate:  SELECT <a's key or rowid> AS src, <b's key or rowid> AS dst, <columns>
-            FROM a, b, <other elements> WHERE <conditions>
+query k:      SELECT <COLUMNS>                                       -- the outermost
+                     pairs.* EXCLUDE (<of operator k>), <endpoints and columns of c>          -- any other
+              FROM operator k AS pairs
+                   [JOIN <destination table> b ON CAST(b.<key or rowid> AS BIGINT) = result_k[1]]    -- reach mode
+                   [, <vertex table> c]                              -- joined after k operators
+              WHERE <conditions on c> AND <length of result_k> BETWEEN l AND u
+operator k:   SELECT candidates.*, <marker>(src_k, dst_k, <graph>) AS result_k
+              FROM query k-1 AS candidates [, endpoints]
+query 0:      SELECT <endpoints and columns of the elements joined first>
+              FROM <elements joined first> WHERE <conditions on them>
 ```
 
-Reach mode:
-
-```
-outer:      SELECT <columns in the order of COLUMNS>
-            FROM pairs [JOIN <destination table> b ON CAST(b.<key or rowid> AS BIGINT) = result[1]]
-            WHERE result[2] BETWEEN l AND u
-operator:   SELECT candidate.*, reachoperator(src, src, <graph>) AS result
-            FROM candidate [, endpoints]
-candidate:  SELECT <a's key or rowid> AS src, <the same> AS dst, <columns without the destination>
-            FROM a, <other elements> WHERE <conditions>
-```
-
+- `src_k` and `dst_k` are the key or the row id of the two vertices, cast to `BIGINT` in the query that joins their
+  table. The marker is `reachoperator` in reach mode, which has no `dst_k`: it repeats `src_k` and the operator
+  ignores it. In pair mode it is `shortestpathoperator` when the path is projected and `iterativelengthoperator`
+  otherwise.
+- The length is `result_k[2]` in reach mode, `len(result_k) // 2` for a path, and `result_k` itself otherwise. A path
+  function becomes an expression over `result_k`, also inside a larger expression or together with other paths.
 - `<graph>` is `V, E, '<cache key>'[, u[, l]]`, preceded on the build route by `struct_pack(src := ..., dst := ...)`
   over the endpoint subquery. Over an index there is no endpoint input and the cache key names the index. The upper
   bound `u` is passed when the quantifier has one, so the search stops at that depth. The lower bound `l` is passed
@@ -101,27 +121,20 @@ candidate:  SELECT <a's key or rowid> AS src, <the same> AS dst, <columns withou
   cycle as its path, instead of length 0, and a reach lists the source at that length. A self-loop is a cycle of
   length 1, and an undirected edge one of length 2 for both of its ends. A pair of a vertex with itself is not
   searched from both ends, whose two sides would start at the same vertex, but from the source.
-- The destination table is left out of the candidate query (`PathFindingOperatorPlan::IsReachDestination`). The
-  marker keeps its two endpoint arguments; the second repeats the source and the operator ignores it.
-- `FinishPathFindingOperator` splits the columns: one that references the destination, or that contains a window
-  function (`MATCHNUM()` is `row_number() OVER ()` by then), is written into the outer query as it is, every other
-  column is computed in the candidate query under its alias and passed through. The outer query lists them in
-  their original order. A column `path_length(p)` becomes `result[2]`. In the candidate query a window function
-  would range over the sources: `MATCHNUM()` would give one number to all the vertices a source reaches.
-- The destination table is joined only when a column uses it. A query that projects nothing of the destination, such
-  as a count per source, has no join.
+- `COLUMNS` is computed over the matches: a window function (`MATCHNUM()` is `row_number() OVER ()` by then), an
+  aggregate, `UNNEST` or `random()` in a query further in would see the candidates without a path, or only the sources
+  of a reach. A column reference to an element joined further in is handed on under a generated name
+  (`__duckpgq_column_<n>`), and the expression around it is computed in the outermost query.
+- Not so for an expression with a subquery or a function called on a column, whose references cannot be replaced. All
+  elements are joined first then, and it is computed in query 0. Together with a window function it raises a
+  `NotImplementedException`.
+- The destination table of a reach is joined only when a column or a later operator uses it. A query that projects
+  nothing of the destination, such as a count per source, has no join.
 - The join column is the vertex key over an index and `rowid` on the build route, matching what the operator
   returns on that route.
 - The bounds are also a filter on `result[2]`, `BETWEEN l AND u`, or `>= l` without an upper bound. With `{0,u}` the
   source itself is in the result at length 0; with `{1,u}` it is there only at the length of a cycle.
-- The function also moves conditions on the destination to the outer query. Under the rule of section 2 there are
-  none.
-
-In both modes a window function in `COLUMNS` ranges over the matches, which are the rows of the outer query. In
-pair mode the candidate query also holds the pairs without a path, so the outer query computes a column with a
-window function (`PGQMoveWindowColumns`): the candidate query has a placeholder in its position and passes the
-element columns it reads under hidden names, which the outer query excludes again. Such a column with a subquery
-raises a `NotImplementedException`.
+- What only operator `k` needed is dropped in query `k`, since the next operator keeps its input in memory.
 
 ## 4. What the operator returns in reach mode
 
@@ -156,7 +169,9 @@ both routes.
 
 ## 6. Limits
 
-- One quantified edge per `MATCH` goes to the operator, so at most one reach.
+- The order is chosen by the pattern alone. Two paths without a common vertex run one after the other, so the second
+  search is given its pairs once per row of the first.
+- Without an index every operator builds its own CSR, also over the same edge table.
 - Any predicate on the destination keeps the pair mode, also one that selects most of the vertex table. The rule
   does not estimate selectivity.
 - A reach returns every vertex in the CSR that the source reaches. Over an index that is used with

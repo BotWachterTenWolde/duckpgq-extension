@@ -1,0 +1,253 @@
+# name: test/sql/path_finding/path_finding_operator_several_edges.test
+# description: Every quantified edge of a MATCH is searched by a path-finding operator of its own (issue #555)
+# group: [path_finding]
+
+require duckpgq
+
+statement ok
+SET active_grammar_extensions = ['duckpgq'];
+
+statement ok
+CREATE TABLE pv(id BIGINT PRIMARY KEY, name VARCHAR, l INT[]);
+
+statement ok
+CREATE TABLE pe(src BIGINT NOT NULL REFERENCES pv(id), dst BIGINT NOT NULL REFERENCES pv(id));
+
+statement ok
+CREATE TABLE city(cid BIGINT PRIMARY KEY, title VARCHAR);
+
+statement ok
+CREATE TABLE lives(person BIGINT, town BIGINT);
+
+# The keys are not the row ids: 0 -> 10 -> 20 -> 30 -> 40 -> 50 and 0 -> 60 -> 20
+statement ok
+INSERT INTO pv SELECT i * 10, 'N' || (i % 2), [i, i + 1] FROM range(8) t(i);
+
+statement ok
+INSERT INTO pe VALUES (0, 10), (10, 20), (20, 30), (30, 40), (40, 50), (0, 60), (60, 20);
+
+statement ok
+INSERT INTO city VALUES (1, 'Delft');
+
+statement ok
+INSERT INTO lives VALUES (20, 1), (60, 1), (70, 1);
+
+statement ok
+CREATE PROPERTY GRAPH g VERTEX TABLES (pv, city) EDGE TABLES (
+    pe SOURCE KEY (src) REFERENCES pv(id) DESTINATION KEY (dst) REFERENCES pv(id),
+    lives SOURCE KEY (person) REFERENCES pv(id) DESTINATION KEY (town) REFERENCES city(cid));
+
+# Without an index each operator builds a CSR for the query; with one they read the index
+foreach route build index
+
+onlyif route=index
+statement ok
+CREATE INDEX pe_csr ON pe USING CSR (src, dst);
+
+foreach setting false true
+
+statement ok
+SET duckpgq_path_finding_operator = {setting};
+
+# Two paths that end at the same vertex
+query III
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 0)-[e:pe]->*(b:pv), q = ANY SHORTEST (c:pv WHERE c.id = 10)-[f:pe]->*(b:pv)
+    COLUMNS (b.id AS b, path_length(p) AS h, path_length(q) AS i)) ORDER BY b;
+----
+10	1	0
+20	2	1
+30	3	2
+40	4	3
+50	5	4
+
+# The second path starts where the first one ends
+query III
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 10)-[e:pe]->*(b:pv), q = ANY SHORTEST (b:pv)-[f:pe]->*(c:pv WHERE c.id = 40)
+    COLUMNS (b.id AS b, path_length(p) AS h, path_length(q) AS i)) ORDER BY b;
+----
+10	0	3
+20	1	2
+30	2	1
+40	3	0
+
+# The same, with the second path written first
+query III
+FROM GRAPH_TABLE (g MATCH q = ANY SHORTEST (b:pv)-[f:pe]->*(c:pv), p = ANY SHORTEST (a:pv WHERE a.id = 30)-[e:pe]->*(b:pv)
+    COLUMNS (b.id AS b, c.id AS c, path_length(p) * 10 + path_length(q) AS s)) ORDER BY b, c;
+----
+30	30	0
+30	40	1
+30	50	2
+40	40	10
+40	50	11
+50	50	20
+
+# Both paths in one expression, and an expression that adds an element of either side
+query II
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 0)-[e:pe]->*(b:pv), q = ANY SHORTEST (c:pv WHERE c.id = 10)-[f:pe]->*(b:pv)
+    COLUMNS (path_length(p) + path_length(q) AS s, a.id + b.id + c.id + path_length(q) AS t)) ORDER BY s;
+----
+1	20
+3	31
+5	42
+7	53
+9	64
+
+# A function of the elements of a path inside an expression
+query III
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 10)-[e:pe]->*(b:pv), q = ANY SHORTEST (b:pv)-[f:pe]->+(c:pv WHERE c.id IN (30, 50))
+    COLUMNS (b.id AS b, c.id AS c, len(vertices(p)) * 10 + len(edges(q)) AS s)) ORDER BY b, c;
+----
+10	30	12
+10	50	14
+20	30	21
+20	50	23
+30	50	32
+40	50	41
+
+# Conditions between the paths, and between their ends
+query III
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id < 20)-[e:pe]->{1,2}(b:pv), q = ANY SHORTEST (c:pv WHERE c.id < 20)-[f:pe]->{1,2}(b:pv)
+    WHERE a.id < c.id COLUMNS (a.id AS a, b.id AS b, path_length(p) - path_length(q) AS d)) ORDER BY b;
+----
+0	20	1
+
+# Paths without a common vertex: every match of the one with every match of the other
+query IIII
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 40)-[e:pe]->*(b:pv), q = ANY SHORTEST (c:pv WHERE c.id = 30)-[f:pe]->{1,2}(d:pv)
+    COLUMNS (b.id AS b, d.id AS d, len(vertices(p)) AS vp, len(vertices(q)) AS vq)) ORDER BY b, d;
+----
+40	40	1	2
+40	50	1	3
+50	40	2	2
+50	50	2	3
+
+# A cycle of two paths, and an undirected edge
+query III
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 10)-[e:pe]->+(b:pv), q = ANY SHORTEST (b:pv)-[f:pe]-*(a:pv)
+    COLUMNS (b.id AS b, path_length(p) AS h, path_length(q) AS i)) ORDER BY b;
+----
+20	1	1
+30	2	2
+40	3	3
+50	4	4
+
+# Three quantified edges, two of them in one path, and a fixed edge at their common vertex
+query IIII
+FROM GRAPH_TABLE (g MATCH ANY SHORTEST (a:pv WHERE a.id = 0)-[e:pe]->{1,2}(b:pv)-[f:pe]->{1,2}(c:pv), q = ANY SHORTEST (d:pv WHERE d.id = 60)-[h:pe]->*(b:pv), (b:pv)-[k:lives]->(t:city)
+    COLUMNS (b.id AS b, c.id AS c, t.title AS title, path_length(q) AS q)) ORDER BY b, c;
+----
+20	30	Delft	1
+20	40	Delft	1
+60	20	Delft	0
+60	30	Delft	0
+
+# A window function, MATCHNUM() and UNNEST range over the matches
+query IIII
+SELECT b, r, n, count(DISTINCT m) OVER () FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 0)-[e:pe]->*(b:pv), q = ANY SHORTEST (c:pv WHERE c.id = 10)-[f:pe]->*(b:pv)
+    COLUMNS (b.id AS b, rank() OVER (ORDER BY path_length(p) + path_length(q) DESC) AS r, count(*) OVER () AS n, matchnum() AS m)) ORDER BY b;
+----
+10	5	5	5
+20	4	5	5
+30	3	5	5
+40	2	5	5
+50	1	5	5
+
+query II
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 30)-[e:pe]->*(b:pv), q = ANY SHORTEST (c:pv WHERE c.id = 40)-[f:pe]->*(b:pv)
+    COLUMNS (unnest(a.l) AS x, unnest(b.l) AS y)) ORDER BY x, y;
+----
+3	4
+3	5
+4	5
+4	6
+
+# An aggregate is computed over the matches as well, also with one quantified edge
+query II
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 0)-[e:pe]->*(b:pv), q = ANY SHORTEST (c:pv WHERE c.id = 10)-[f:pe]->*(b:pv)
+    COLUMNS (count(*) AS n, max(b.id) AS b));
+----
+5	50
+
+query II
+FROM GRAPH_TABLE (g MATCH ANY SHORTEST (a:pv WHERE a.id = 30)-[e:pe]->*(b:pv) COLUMNS (count(*) AS n, max(b.id) AS b));
+----
+3	50
+
+# A subquery can read any element
+query II
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 0)-[e:pe]->*(b:pv), q = ANY SHORTEST (c:pv WHERE c.id = 30)-[f:pe]->*(b:pv)
+    WHERE EXISTS (SELECT 1 FROM pe x WHERE x.src = b.id)
+    COLUMNS ((SELECT count(*) FROM pe x WHERE x.dst <= b.id) + path_length(p) AS s, path_length(q) AS q)) ORDER BY q;
+----
+7	0
+9	1
+
+# So can an unqualified name, which is ambiguous when two elements have the column
+query II
+SELECT count(*), min(title) FROM GRAPH_TABLE (g MATCH ANY SHORTEST (a:pv WHERE a.id = 0)-[e:pe]->*(b:pv), ANY SHORTEST (b:pv)-[f:pe]->*(c:pv), (c:pv)-[k:lives]->(t:city) WHERE title = 'Delft' COLUMNS (title));
+----
+6	Delft
+
+statement error
+FROM GRAPH_TABLE (g MATCH ANY SHORTEST (a:pv WHERE a.id = 0)-[e:pe]->*(b:pv WHERE name = 'N1') COLUMNS (b.id AS b));
+----
+Ambiguous reference to column name "name"
+
+# A function called on a column
+query II
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 0)-[e:pe]->*(b:pv), q = ANY SHORTEST (c:pv WHERE c.id = 10)-[f:pe]->*(b:pv)
+    WHERE b.name.lower() = 'n1' COLUMNS (b.name.lower() AS n, path_length(p) + path_length(q) AS s)) ORDER BY s;
+----
+n1	1
+n1	5
+n1	9
+
+endloop
+
+onlyif route=index
+statement ok
+DROP INDEX pe_csr;
+
+endloop
+
+# ---- The plans: one operator per quantified edge, the first one at the bottom
+
+statement ok
+SET duckpgq_path_finding_operator = true;
+
+# The destinations of the first path are the destinations of the second
+query II
+EXPLAIN FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 0)-[e:pe]->*(b:pv), q = ANY SHORTEST (c:pv WHERE c.id = 10)-[f:pe]->*(b:pv)
+    COLUMNS (path_length(p) AS h, path_length(q) AS i));
+----
+physical_plan	<REGEX>:.*Mode: iterativelength.*Mode: reach.*
+
+# The path from the vertex with a condition is searched first, wherever it is written
+query II
+EXPLAIN FROM GRAPH_TABLE (g MATCH q = ANY SHORTEST (b:pv)-[f:pe]->*(c:pv), p = ANY SHORTEST (a:pv WHERE a.id = 30)-[e:pe]->*(b:pv)
+    COLUMNS (path_length(p) + path_length(q) AS s));
+----
+physical_plan	<REGEX>:.*Mode: reach.*Mode: reach.*
+
+# A path to a free destination after another operator: a reach finds the pairs the path search is given
+query II
+EXPLAIN FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 0)-[e:pe]->*(b:pv), q = ANY SHORTEST (b:pv)-[f:pe]->*(c:pv)
+    COLUMNS (vertices(p) AS h, vertices(q) AS i));
+----
+physical_plan	<REGEX>:.*Mode: shortestpath.*Mode: reach.*Mode: shortestpath.*
+
+# The vertices of both paths are keys
+query II
+FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 20)-[e:pe]->*(b:pv), q = ANY SHORTEST (b:pv)-[f:pe]->{1,2}(c:pv WHERE c.id = 50)
+    COLUMNS (vertices(p) AS h, vertices(q) AS i)) ORDER BY h;
+----
+[20, 30]	[30, 40, 50]
+[20, 30, 40]	[40, 50]
+
+# An edge that the operator does not take keeps the SQL translation next to one that it takes
+query II
+EXPLAIN FROM GRAPH_TABLE (g MATCH p = ANY SHORTEST (a:pv WHERE a.id = 0)-[e:pe]->*(b:pv), q = ANY SHORTEST (c:pv WHERE c.id = 10)-[f:pe]->{2,3}(b:pv)
+    COLUMNS (b.id AS b));
+----
+physical_plan	<REGEX>:.*Mode: iterativelength.*iterativelengthbounded.*

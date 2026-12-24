@@ -18,12 +18,15 @@ set(EXTENSION_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/match_edge_joins.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_element_labels.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_element_predicates.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/match_element_reads.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_element_rewrite.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_endpoint_conditions.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_label_disjunctions.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_optional_segment.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_path_finding.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_path_finding_operator.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/match_path_finding_order.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/match_path_finding_queries.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_path_functions.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_property_refs.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/match_repeated_vertex.cpp

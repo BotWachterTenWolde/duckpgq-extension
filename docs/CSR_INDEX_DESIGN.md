@@ -280,7 +280,7 @@ an edge whose vertex row is missing is then a hop on the index route only.
 
 The index is read only by the path-finding operator, that is with `duckpgq_path_finding_operator` on.
 
-- **Choice** (`PlanPathFindingOperator`, `src/core/functions/table/match_path_finding_operator.cpp`). For the
+- **Choice** (`PlanPathFindingOperator`, `src/core/functions/table/match_path_finding_operator.cpp`). For each
   quantified edge the operator takes, `CSRIndex::FindForEdgeTable` looks for a bound CSR index on the edge table
   whose two columns are the edge's source and destination key columns and whose direction is that of the pattern.
   The edge must have single-column keys on both ends, and the foreign-key check of section 7 applies. Without an
