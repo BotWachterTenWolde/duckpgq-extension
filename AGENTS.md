@@ -286,8 +286,8 @@ sqllogictest runs each statement from its printed text (`test/sql/grammar_extens
   accessors, which all take `csr_lock`: `GetCompleteCSR`, the CSR of every kernel that searches one, which raises an
   `InvalidInputException` when it is missing or its vertices are not built and completes one that no edge reached as
   a graph without edges; `GetCSR`, the same check without the completion, for the functions that inspect a CSR
-  (`get_csr_*`, `csr_get_w_type`); `TryGetCSR`, null when missing, for the kernels to which a missing CSR is a graph
-  without edges; `csr_to_delete`. A kernel reads the offsets of a complete CSR with `CSR::Offsets()`.
+  (`get_csr_*`, `csr_get_w_type`); `TryGetCSR`, null when missing, for a kernel that checks its other arguments
+  before it reports a missing CSR (`k_hop_neighborhood`); `csr_to_delete`. A kernel reads the offsets of a complete CSR with `CSR::Offsets()`.
 - **Scalar kernels.** `BindCSRId` (`duckpgq_utils.hpp`) checks and registers the CSR id argument in a bind, and
   `BindConstantArgument` evaluates a further argument that must be constant;
   `ComputeCSRVertexValues<T>` (`csr_vertex_values.hpp`) computes a per-vertex result once per query, under a lock,
